@@ -12,3 +12,4 @@ build/
 *.log
 .env
 .env.local
+challenge-notifications/
