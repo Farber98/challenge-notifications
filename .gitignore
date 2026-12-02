@@ -8,8 +8,11 @@ dist/
 build/
 .idea/
 .vscode/
+.opencode/
 .DS_Store
 *.log
 .env
 .env.local
 challenge-notifications/
+/bin/
+docs/
