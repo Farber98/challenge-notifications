@@ -1,0 +1,8 @@
+.git
+.opencode
+challenge-notifications
+docs
+bin
+*.log
+.env
+.env.local

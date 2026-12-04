@@ -1,0 +1,33 @@
+# Postgres for local development and for the integration tests.
+#
+#   docker compose up -d --wait db
+#   DATABASE_URL=postgres://teton:teton@localhost:5432/teton?sslmode=disable \
+#     go test -tags=integration ./...
+#
+# Any Postgres 16 works. If a firewall or a VPN kill switch on this host
+# blocks the container network, run Postgres outside Docker and point
+# DATABASE_URL at it.
+
+# The project name is fixed, so the network and the volume keep their names
+# when the directory is renamed or cloned somewhere else.
+name: teton
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: teton
+      POSTGRES_PASSWORD: teton
+      POSTGRES_DB: teton
+    ports:
+      - "127.0.0.1:${TETON_DB_PORT:-5432}:5432"
+    volumes:
+      - teton-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U teton -d teton"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  teton-db:

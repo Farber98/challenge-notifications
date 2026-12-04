@@ -1,10 +1,14 @@
-# Convenience targets. Requires Python 3.10+, no pip dependencies.
+# Convenience targets for the mock gateway, the eval scenarios and the
+# service. The Python targets need Python 3.10+ and no pip packages.
 
 PYTHON ?= python3
 GATEWAY_URL ?= http://localhost:9000
 SERVICE_URL ?= http://localhost:8080
+TETON_DB_PORT ?= 5432
+DATABASE_URL ?= postgres://teton:teton@localhost:$(TETON_DB_PORT)/teton?sslmode=disable
 
-.PHONY: help gateway example smoke baseline burst adversarial reset health
+.PHONY: help gateway example smoke baseline burst adversarial reset health \
+	build run test test-integration lint check compose-up compose-down
 
 help:
 	@echo "Targets:"
@@ -16,7 +20,17 @@ help:
 	@echo "  adversarial    run the adversarial scenario (restart gateway with high failure rates first)"
 	@echo "  reset          clear the gateway's in-memory state"
 	@echo "  health         check the gateway is up"
-	@echo
+	@echo ""
+	@echo "Service:"
+	@echo "  build            compile the service into bin/teton"
+	@echo "  run              run the service against \$$DATABASE_URL"
+	@echo "  test             unit tests, no database needed"
+	@echo "  test-integration the unit tests plus the ones that need a real Postgres"
+	@echo "  lint             golangci-lint, needs the tool installed"
+	@echo "  check            everything that needs only Go and Docker"
+	@echo "  compose-up       start Postgres"
+	@echo "  compose-down     stop Postgres and delete its volume"
+	@echo ""
 	@echo "Override SERVICE_URL=... to point eval at your service."
 
 gateway:
@@ -44,3 +58,31 @@ reset:
 
 health:
 	curl -s $(GATEWAY_URL)/_health; echo
+
+build:
+	go build -o bin/teton ./cmd/teton
+
+run:
+	DATABASE_URL=$(DATABASE_URL) go run ./cmd/teton
+
+test:
+	go test -race ./...
+
+test-integration:
+	docker compose up -d --wait db
+	DATABASE_URL=$(DATABASE_URL) go test -race -tags=integration ./...
+
+lint:
+	golangci-lint run ./...
+
+check:
+	@test -z "$$(gofmt -l internal cmd)" || (gofmt -l internal cmd && exit 1)
+	go vet ./... && go vet -tags=integration ./...
+	$(MAKE) test
+	$(MAKE) test-integration
+
+compose-up:
+	docker compose up -d --wait db
+
+compose-down:
+	docker compose down -v

@@ -1,0 +1,82 @@
+name: CI
+
+# Three jobs, all independent: the linter, the gates the developer runs, and
+# the image the grader runs. None of them needs another's toolchain.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      # Pinned: a lint rule landing upstream should not turn a build red on a
+      # day when nobody changed the code. The action runs the linter, reads
+      # .golangci.yml, and annotates the findings on the pull request.
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
+
+  check:
+    name: build, vet, tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      # make check is the same command the developer runs: the format check,
+      # the vet in both tag modes, the unit tests and the integration tests.
+      # It brings up Postgres through compose and leaves it running.
+      - run: make check
+
+  image:
+    name: the image builds and stops cleanly
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: docker compose up -d --wait db
+
+      - run: docker build -t teton .
+
+      # The compose network, and the database by its service name: the recipe
+      # the Dockerfile's comment gives.
+      - name: the image serves a registration
+        run: |
+          docker run -d --name teton --network teton_default -p 8080:8080 \
+            -e DATABASE_URL=postgres://teton:teton@db:5432/teton?sslmode=disable teton
+          for _ in $(seq 30); do
+            if curl -sf -o /dev/null -X POST -H 'Content-Type: application/json' \
+              -d '{"user_id":"ci","token":"tok_ci"}' http://127.0.0.1:8080/devices; then
+              echo "the image served the registration"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs teton
+          exit 1
+
+      # docker stop sends SIGTERM to PID 1, the service catches it and exits 0.
+      # A killed process would exit 137 and fail here.
+      - name: the image stops cleanly
+        run: |
+          docker stop teton
+          test "$(docker inspect --format '{{.State.ExitCode}}' teton)" = "0"
