@@ -75,6 +75,9 @@ test-integration:
 lint:
 	golangci-lint run ./...
 
+vuln:
+	go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
 check:
 	@test -z "$$(gofmt -l internal cmd)" || (gofmt -l internal cmd && exit 1)
 	go vet ./... && go vet -tags=integration ./...
