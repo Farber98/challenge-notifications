@@ -1,0 +1,93 @@
+// Package httpapi is the HTTP surface.
+//
+// It decodes a request, calls one service, and writes the response. It owns
+// status codes, error bodies and middleware, and it makes no decisions about
+// what the request means.
+package httpapi
+
+import (
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/Farber98/challenge-notifications/internal/deviceregistry"
+)
+
+// Server is the HTTP surface.
+type Server struct {
+	devices *deviceregistry.Service
+	log     *slog.Logger
+}
+
+// New builds the server.
+func New(devices *deviceregistry.Service, log *slog.Logger) *Server {
+	return &Server{devices: devices, log: log}
+}
+
+// Handler returns the router with the routes and the middleware attached.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /devices", s.registerDevice)
+	// The log sits outside the recoverer, so a panicking request still gets a
+	// line, and the status it shows is the 500 the recoverer answered.
+	return s.accessLog(s.recoverer(mux))
+}
+
+// recoverer turns a panic in a handler into a 500.
+func (s *Server) recoverer(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if v := recover(); v != nil {
+				s.log.ErrorContext(r.Context(), "panic in the handler", "error", v)
+				writeError(w, http.StatusInternalServerError, "internal_error", "something went wrong")
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+// accessLog writes one line per request.
+func (s *Server) accessLog(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started := time.Now()
+		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(recorder, r)
+		s.log.InfoContext(r.Context(), "request",
+			"method", r.Method,
+			"route", r.Pattern,
+			"status", recorder.status,
+			"duration_ms", time.Since(started).Milliseconds(),
+		)
+	})
+}
+
+// statusRecorder remembers the status code the handler wrote.
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+// errorBody is the one shape errors take.
+type errorBody struct {
+	Error   string `json:"error"`
+	Message string `json:"message"`
+}
+
+// writeError writes an error in the one shape.
+func writeError(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, errorBody{Error: code, Message: message})
+}
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	// The status line is already committed, so a failed write cannot be
+	// reported to the client, and the access log already has the request.
+	_ = json.NewEncoder(w).Encode(body)
+}

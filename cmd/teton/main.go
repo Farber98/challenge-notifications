@@ -1,8 +1,94 @@
-// Command teton wires and runs the notification service.
+// Command teton runs the notification service.
+//
+// The wiring lives here and nowhere else.
 package main
 
-import "log"
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/Farber98/challenge-notifications/internal/config"
+	"github.com/Farber98/challenge-notifications/internal/deviceregistry"
+	"github.com/Farber98/challenge-notifications/internal/httpapi"
+	"github.com/Farber98/challenge-notifications/internal/store"
+)
 
 func main() {
-	log.Fatal("teton: service not wired yet, see docs/codebase.md")
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(logger)
+
+	if err := run(logger); err != nil {
+		logger.Error("the service stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run(logger *slog.Logger) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	db, err := store.Connect(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	if err := store.Migrate(ctx, db); err != nil {
+		return err
+	}
+
+	devices := deviceregistry.New(store.New(db), logger)
+	server := &http.Server{
+		Addr:              cfg.ListenAddr,
+		Handler:           httpapi.New(devices, logger).Handler(),
+		ReadTimeout:       15 * time.Second,
+		ReadHeaderTimeout: 5 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	// Bind before the log line, so the line is true when it is printed and a
+	// failed bind exits instead of pretending to run.
+	listener, err := net.Listen("tcp", cfg.ListenAddr)
+	if err != nil {
+		return err
+	}
+	logger.Info("listening", "addr", cfg.ListenAddr)
+
+	failed := serve(ctx, server, listener)
+
+	logger.Info("shutting down")
+	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return errors.Join(failed, server.Shutdown(shutdown))
+}
+
+// serve runs the server until the context ends or the server dies. It
+// returns the error the server died with, so a dead server exits non-zero.
+func serve(ctx context.Context, server *http.Server, listener net.Listener) error {
+	serveErr := make(chan error, 1)
+	go func() {
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serveErr <- err
+		}
+	}()
+
+	select {
+	case err := <-serveErr:
+		return err
+	case <-ctx.Done():
+		return nil
+	}
 }
