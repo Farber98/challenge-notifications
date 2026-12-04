@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -38,7 +39,7 @@ func (f *fakeStore) RegisterDevice(ctx context.Context, userID, token, platform 
 
 func TestRegisterDevice(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 12, 2, 14, 30, 0, 0, time.UTC)
+	now := time.Date(2026, 12, 2, 14, 30, 0, 0, time.FixedZone("plus2", 2*60*60))
 	fake := &fakeStore{device: store.Device{
 		Token: "tok_a", UserID: "user_1", Platform: "ios", State: store.DeviceActive,
 		CreatedAt: now, UpdatedAt: now,
@@ -49,22 +50,35 @@ func TestRegisterDevice(t *testing.T) {
 		t.Fatalf("status = %d, want %d: %s", recorder.Code, http.StatusCreated, recorder.Body)
 	}
 
-	var body struct {
-		State     string    `json:"state"`
-		CreatedAt time.Time `json:"created_at"`
-		UpdatedAt time.Time `json:"updated_at"`
+	// The answer is the server's: the state and the two timestamps, and
+	// nothing of the request.
+	want := map[string]any{
+		"state":      "active",
+		"created_at": now.UTC().Format(time.RFC3339Nano),
+		"updated_at": now.UTC().Format(time.RFC3339Nano),
 	}
+	var body map[string]any
 	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decoding the response: %v", err)
 	}
-	if body.State != "active" {
-		t.Errorf("state = %q, want active", body.State)
+	if !maps.Equal(body, want) {
+		t.Errorf("body = %v, want %v", body, want)
 	}
-	if !body.CreatedAt.Equal(now) || !body.UpdatedAt.Equal(now) {
-		t.Errorf("timestamps = %v and %v, want %v", body.CreatedAt, body.UpdatedAt, now)
-	}
-	if strings.Contains(recorder.Body.String(), "tok_a") {
-		t.Error("the response carries the token")
+}
+
+// A re-registration answers 201 as well: the client cannot tell a create
+// from a confirm, so the same request gets the same response.
+func TestRegisterDeviceAnswersCreatedOnAConfirm(t *testing.T) {
+	t.Parallel()
+	created := time.Date(2026, 12, 2, 14, 30, 0, 0, time.UTC)
+	fake := &fakeStore{device: store.Device{
+		Token: "tok_a", UserID: "user_1", Platform: "ios", State: store.DeviceActive,
+		CreatedAt: created, UpdatedAt: created.Add(time.Hour),
+	}}
+
+	recorder := post(t, fake, `{"user_id":"user_1","token":"tok_a"}`)
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want %d: %s", recorder.Code, http.StatusCreated, recorder.Body)
 	}
 }
 
