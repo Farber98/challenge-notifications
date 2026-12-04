@@ -19,12 +19,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # The newest patch of the supported minor: the toolchain a developer's
-      # laptop and the image have. The scanner reads the standard library of
-      # whatever built it, so an old patch would report its own CVEs.
+      # Pinned to the version the image builds with: the scanner reads the
+      # standard library of whatever built it.
       - uses: actions/setup-go@v7
         with:
-          go-version: '1.26.x'
+          go-version: '1.26.11'
 
       # Pinned: a lint rule landing upstream should not turn a build red on a
       # day when nobody changed the code. The action runs the linter, reads
@@ -43,9 +42,9 @@ jobs:
     timeout-minutes: 15
     strategy:
       matrix:
-        # The floor is what goose requires and what the code uses; the newest
-        # patch is what the image ships.
-        go: ['1.26.0', '1.26.x']
+        # The floor is what goose requires and what the code uses; the second
+        # is the version the image ships.
+        go: ['1.26.0', '1.26.11']
     steps:
       - uses: actions/checkout@v7
 

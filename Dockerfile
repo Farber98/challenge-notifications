@@ -9,7 +9,9 @@
 # --network teton_default, DATABASE_URL=...@db:5432/teton?sslmode=disable, and
 # -p 8080:8080.
 
-FROM golang:1.26 AS build
+# Pinned: the toolchain is part of the artifact, and the CI tests this exact
+# version. Bump it in one commit with the CI matrix.
+FROM golang:1.26.11 AS build
 WORKDIR /src
 COPY . .
 # The vendor directory is committed, so the build needs no network access.
