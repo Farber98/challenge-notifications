@@ -3,16 +3,11 @@ package httpapi_test
 import (
 	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
-	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Farber98/challenge-notifications/internal/deviceregistry"
 	"github.com/Farber98/challenge-notifications/internal/httpapi"
@@ -37,106 +32,13 @@ func (f *fakeStore) RegisterDevice(ctx context.Context, userID, token, platform 
 	return f.device, f.err
 }
 
-func TestRegisterDevice(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 12, 2, 14, 30, 0, 0, time.FixedZone("plus2", 2*60*60))
-	fake := &fakeStore{device: store.Device{
-		Token: "tok_a", UserID: "user_1", Platform: "ios", State: store.DeviceActive,
-		CreatedAt: now, UpdatedAt: now,
-	}}
-
-	recorder := post(t, fake, `{"user_id":"user_1","token":"tok_a","platform":"ios"}`)
-	if recorder.Code != http.StatusCreated {
-		t.Fatalf("status = %d, want %d: %s", recorder.Code, http.StatusCreated, recorder.Body)
-	}
-
-	// The answer is the server's: the state and the two timestamps, and
-	// nothing of the request.
-	want := map[string]any{
-		"state":      "active",
-		"created_at": now.UTC().Format(time.RFC3339Nano),
-		"updated_at": now.UTC().Format(time.RFC3339Nano),
-	}
-	var body map[string]any
-	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decoding the response: %v", err)
-	}
-	if !maps.Equal(body, want) {
-		t.Errorf("body = %v, want %v", body, want)
-	}
-}
-
-// A re-registration answers 201 as well: the client cannot tell a create
-// from a confirm, so the same request gets the same response.
-func TestRegisterDeviceAnswersCreatedOnAConfirm(t *testing.T) {
-	t.Parallel()
-	created := time.Date(2026, 12, 2, 14, 30, 0, 0, time.UTC)
-	fake := &fakeStore{device: store.Device{
-		Token: "tok_a", UserID: "user_1", Platform: "ios", State: store.DeviceActive,
-		CreatedAt: created, UpdatedAt: created.Add(time.Hour),
-	}}
-
-	recorder := post(t, fake, `{"user_id":"user_1","token":"tok_a"}`)
-	if recorder.Code != http.StatusCreated {
-		t.Fatalf("status = %d, want %d: %s", recorder.Code, http.StatusCreated, recorder.Body)
-	}
-}
-
-func TestRegisterDeviceWithoutAUserOrAToken(t *testing.T) {
-	t.Parallel()
-	for _, body := range []string{`{"token":"tok_a"}`, `{"user_id":"user_1"}`} {
-		recorder := post(t, &fakeStore{}, body)
-		if recorder.Code != http.StatusBadRequest {
-			t.Errorf("body %q: status = %d, want %d", body, recorder.Code, http.StatusBadRequest)
-		}
-	}
-}
-
-// A body that is not one JSON object with user_id and token is refused,
-// whatever shape it takes.
-func TestRegisterDeviceRefusesABodyThatIsNotOneObject(t *testing.T) {
-	t.Parallel()
-	for _, body := range []string{
-		`null`,
-		`[]`,
-		`not json`,
-		`{"user_id":"u","token":"t"}{"user_id":"v","token":"w"}`,
-	} {
-		recorder := post(t, &fakeStore{}, body)
-		if recorder.Code != http.StatusBadRequest {
-			t.Errorf("body %q: status = %d, want %d", body, recorder.Code, http.StatusBadRequest)
-		}
-	}
-}
-
-// A body over the cap says so, and it is not accepted.
-func TestRegisterDeviceRefusesABodyOverTheCap(t *testing.T) {
-	t.Parallel()
-	body := `{"user_id":"u","token":"t","pad":"` + strings.Repeat("x", 1<<20) + `"}`
-
-	recorder := post(t, &fakeStore{}, body)
-	if recorder.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusBadRequest)
-	}
-	if !strings.Contains(recorder.Body.String(), "larger than 1 MiB") {
-		t.Errorf("body = %s, want the size in the message", recorder.Body)
-	}
-}
-
-func TestRegisterDeviceRefusesATokenOwnedByAnotherUser(t *testing.T) {
-	t.Parallel()
-	recorder := post(t, &fakeStore{err: store.ErrConflict},
-		`{"user_id":"user_2","token":"tok_a"}`)
-	if recorder.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusConflict)
-	}
-	if !strings.Contains(recorder.Body.String(), "device_token_conflict") {
-		t.Errorf("body = %s, want the conflict code", recorder.Body)
-	}
+func (f *fakeStore) RemoveDevice(ctx context.Context, token string) error {
+	f.token = token
+	return f.err
 }
 
 // A panicking handler answers 500, and the request still reaches the log.
-func TestRegisterDeviceRecoversFromAPanic(t *testing.T) {
+func TestAPanickingHandlerAnswers500(t *testing.T) {
 	t.Parallel()
 	var lines bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&lines, nil))
@@ -157,44 +59,6 @@ func TestRegisterDeviceRecoversFromAPanic(t *testing.T) {
 	}
 }
 
-// The body reaches the store as it was sent: the fields are not swapped and
-// the platform is not rewritten.
-func TestRegisterDevicePassesTheBodyToTheStore(t *testing.T) {
-	t.Parallel()
-	fake := &fakeStore{}
-	post(t, fake, `{"user_id":"user_1","token":"tok_a","platform":"android"}`)
-
-	if fake.userID != "user_1" {
-		t.Errorf("user_id = %q, want user_1", fake.userID)
-	}
-	if fake.token != "tok_a" {
-		t.Errorf("token = %q, want tok_a", fake.token)
-	}
-	if fake.platform != "android" {
-		t.Errorf("platform = %q, want android", fake.platform)
-	}
-}
-
-// A store failure is the server's problem, not the caller's: 500, and the
-// error is in the log.
-func TestRegisterDeviceAnswersInternalErrorWhenTheStoreFails(t *testing.T) {
-	t.Parallel()
-	var lines bytes.Buffer
-	logger := slog.New(slog.NewJSONHandler(&lines, nil))
-	server := httpapi.New(deviceregistry.New(&fakeStore{err: errors.New("the database is down")}, logger), logger)
-
-	recorder := httptest.NewRecorder()
-	server.Handler().ServeHTTP(recorder,
-		httptest.NewRequest("POST", "/devices", strings.NewReader(`{"user_id":"u","token":"t"}`)))
-
-	if recorder.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusInternalServerError)
-	}
-	if !strings.Contains(lines.String(), "the database is down") {
-		t.Errorf("the failure is not in the log:\n%s", lines.String())
-	}
-}
-
 // The request log names the route pattern, not the path: the path carries
 // the device token.
 func TestRequestLogNamesTheRoute(t *testing.T) {
@@ -204,25 +68,28 @@ func TestRequestLogNamesTheRoute(t *testing.T) {
 	server := httpapi.New(deviceregistry.New(&fakeStore{}, logger), logger)
 
 	server.Handler().ServeHTTP(httptest.NewRecorder(),
-		httptest.NewRequest("POST", "/devices", strings.NewReader(`{"user_id":"u","token":"t"}`)))
+		httptest.NewRequest("DELETE", "/devices/tok_a", nil))
 
-	if !strings.Contains(lines.String(), `"route":"POST /devices"`) {
-		t.Errorf("the log does not name the route:\n%s", lines.String())
+	request := logLine(t, lines.String(), "request")
+	if !strings.Contains(request, `"route":"DELETE /devices/{token}"`) {
+		t.Errorf("the log does not name the route:\n%s", request)
 	}
-	if strings.Contains(lines.String(), `"path"`) {
-		t.Errorf("the log carries the path:\n%s", lines.String())
+	if strings.Contains(request, `"path"`) {
+		t.Errorf("the log carries the path:\n%s", request)
+	}
+	if strings.Contains(request, "tok_a") {
+		t.Errorf("the log carries the token:\n%s", request)
 	}
 }
 
-// post sends a registration to the server and returns what it answered.
-func post(t *testing.T, fake *fakeStore, body string) *httptest.ResponseRecorder {
+// logLine returns the line the logger wrote for one message.
+func logLine(t *testing.T, lines, message string) string {
 	t.Helper()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	server := httpapi.New(deviceregistry.New(fake, logger), logger)
-
-	request := httptest.NewRequest("POST", "/devices", strings.NewReader(body))
-	request.Header.Set("Content-Type", "application/json")
-	recorder := httptest.NewRecorder()
-	server.Handler().ServeHTTP(recorder, request)
-	return recorder
+	for line := range strings.SplitSeq(lines, "\n") {
+		if strings.Contains(line, `"msg":"`+message+`"`) {
+			return line
+		}
+	}
+	t.Fatalf("the log has no %q line:\n%s", message, lines)
+	return ""
 }

@@ -1,8 +1,7 @@
 // Package deviceregistry owns device tokens.
 //
 // A token identifies one device and belongs to one user. This package
-// registers tokens, removes them, and knows whether a token is still in
-// service.
+// registers tokens and removes them.
 package deviceregistry
 
 import (
@@ -22,6 +21,7 @@ var ErrConflict = errors.New("device token is registered to another user")
 // Store is the part of the durable state this package needs.
 type Store interface {
 	RegisterDevice(ctx context.Context, userID, token, platform string) (store.Device, error)
+	RemoveDevice(ctx context.Context, token string) error
 }
 
 // Service owns the rules for device tokens.
@@ -57,4 +57,14 @@ func (s *Service) Register(ctx context.Context, userID, token, platform string) 
 	s.log.InfoContext(ctx, "device registered",
 		"token", token, "user_id", userID, "platform", platform)
 	return device, nil
+}
+
+// Remove withdraws a token from service.
+func (s *Service) Remove(ctx context.Context, token string) error {
+	if err := s.store.RemoveDevice(ctx, token); err != nil {
+		return err
+	}
+
+	s.log.InfoContext(ctx, "device removed", "token", token)
+	return nil
 }

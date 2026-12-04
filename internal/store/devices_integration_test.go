@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Farber98/challenge-notifications/internal/store"
 )
@@ -91,6 +92,9 @@ func TestRegisterDeviceTwiceKeepsOneDevice(t *testing.T) {
 	if !second.CreatedAt.Equal(first.CreatedAt) {
 		t.Errorf("created_at = %v, want the original %v", second.CreatedAt, first.CreatedAt)
 	}
+	if !second.UpdatedAt.After(second.CreatedAt) {
+		t.Errorf("updated_at = %v, want the second registration's time", second.UpdatedAt)
+	}
 }
 
 func TestRegisterDeviceRefusesAnotherUser(t *testing.T) {
@@ -105,7 +109,9 @@ func TestRegisterDeviceRefusesAnotherUser(t *testing.T) {
 				t.Fatalf("RegisterDevice: %v", err)
 			}
 			if state == "removed" {
-				remove(t, db, "tok_a")
+				if err := devices.RemoveDevice(ctx, "tok_a"); err != nil {
+					t.Fatalf("RemoveDevice: %v", err)
+				}
 			}
 
 			_, err := devices.RegisterDevice(ctx, "user_2", "tok_a", "ios")
@@ -114,7 +120,7 @@ func TestRegisterDeviceRefusesAnotherUser(t *testing.T) {
 			}
 
 			var owner string
-			if err := db.QueryRowContext(ctx, `SELECT user_id FROM devices WHERE token = 'tok_a'`).Scan(&owner); err != nil {
+			if err := db.QueryRowContext(ctx, `SELECT user_id FROM devices WHERE token = $1`, "tok_a").Scan(&owner); err != nil {
 				t.Fatalf("reading the owner: %v", err)
 			}
 			if owner != "user_1" {
@@ -134,7 +140,7 @@ func TestRegisterDeviceEightUsersOneToken(t *testing.T) {
 	var mu sync.Mutex
 	var created, conflicts int
 
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
@@ -170,7 +176,9 @@ func TestRemovedDeviceIsNotInTheFanOutSet(t *testing.T) {
 	if _, err := devices.RegisterDevice(ctx, "user_1", "tok_a", "ios"); err != nil {
 		t.Fatalf("RegisterDevice: %v", err)
 	}
-	remove(t, db, "tok_a")
+	if err := devices.RemoveDevice(ctx, "tok_a"); err != nil {
+		t.Fatalf("RemoveDevice: %v", err)
+	}
 
 	active := activeDevices(t, db, "user_1")
 	if len(active) != 0 {
@@ -188,7 +196,9 @@ func TestRegisterDeviceRevivesARemovedDevice(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first RegisterDevice: %v", err)
 	}
-	remove(t, db, "tok_a")
+	if err := devices.RemoveDevice(ctx, "tok_a"); err != nil {
+		t.Fatalf("RemoveDevice: %v", err)
+	}
 
 	again, err := devices.RegisterDevice(ctx, "user_1", "tok_a", "ios")
 	if err != nil {
@@ -204,6 +214,102 @@ func TestRegisterDeviceRevivesARemovedDevice(t *testing.T) {
 	active := activeDevices(t, db, "user_1")
 	if len(active) != 1 || active[0] != "tok_a" {
 		t.Errorf("fan-out set = %v, want the revived token", active)
+	}
+}
+
+// A removal withdraws a live device, and the row stays: the evidence that the
+// device existed.
+func TestRemoveDeviceWithdrawsTheDevice(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := testDB(t)
+	devices := store.New(db)
+
+	if _, err := devices.RegisterDevice(ctx, "user_1", "tok_a", "ios"); err != nil {
+		t.Fatalf("RegisterDevice: %v", err)
+	}
+	if err := devices.RemoveDevice(ctx, "tok_a"); err != nil {
+		t.Fatalf("RemoveDevice: %v", err)
+	}
+
+	var state string
+	if err := db.QueryRowContext(ctx, `SELECT state FROM devices WHERE token = $1`, "tok_a").Scan(&state); err != nil {
+		t.Fatalf("reading the device back: %v", err)
+	}
+	if state != string(store.DeviceRemoved) {
+		t.Errorf("state = %q, want %q", state, store.DeviceRemoved)
+	}
+}
+
+// The removal records its time: updated_at is when the device was withdrawn.
+func TestRemoveDeviceSetsTheRemovalTime(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := testDB(t)
+	devices := store.New(db)
+
+	if _, err := devices.RegisterDevice(ctx, "user_1", "tok_a", "ios"); err != nil {
+		t.Fatalf("RegisterDevice: %v", err)
+	}
+	pinned := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	pinUpdatedAt(t, db, "tok_a", pinned)
+	if err := devices.RemoveDevice(ctx, "tok_a"); err != nil {
+		t.Fatalf("RemoveDevice: %v", err)
+	}
+
+	var updatedAt time.Time
+	if err := db.QueryRowContext(ctx, `SELECT updated_at FROM devices WHERE token = $1`, "tok_a").Scan(&updatedAt); err != nil {
+		t.Fatalf("reading the device back: %v", err)
+	}
+	if !updatedAt.After(pinned) {
+		t.Errorf("updated_at = %v, want the removal's time", updatedAt)
+	}
+}
+
+// A device that is already removed is not written again: the row keeps the
+// time of the first removal.
+func TestRemoveDeviceTwiceWritesNothing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := testDB(t)
+	devices := store.New(db)
+
+	if _, err := devices.RegisterDevice(ctx, "user_1", "tok_a", "ios"); err != nil {
+		t.Fatalf("RegisterDevice: %v", err)
+	}
+	if err := devices.RemoveDevice(ctx, "tok_a"); err != nil {
+		t.Fatalf("first RemoveDevice: %v", err)
+	}
+
+	// Pin the removal time, so a second write would be visible.
+	pinned := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	pinUpdatedAt(t, db, "tok_a", pinned)
+	if err := devices.RemoveDevice(ctx, "tok_a"); err != nil {
+		t.Fatalf("second RemoveDevice: %v", err)
+	}
+
+	var updatedAt time.Time
+	if err := db.QueryRowContext(ctx, `SELECT updated_at FROM devices WHERE token = $1`, "tok_a").Scan(&updatedAt); err != nil {
+		t.Fatalf("reading the device back: %v", err)
+	}
+	if !updatedAt.Equal(pinned) {
+		t.Errorf("updated_at = %v, want the pinned %v", updatedAt, pinned)
+	}
+}
+
+// A token that was never registered is not an error: the device is out of
+// service, which is what the caller asked for.
+func TestRemoveDeviceOnAnUnknownToken(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := testDB(t)
+	devices := store.New(db)
+
+	if err := devices.RemoveDevice(ctx, "tok_never"); err != nil {
+		t.Fatalf("RemoveDevice: %v", err)
+	}
+	if got := countDevices(t, db); got != 0 {
+		t.Errorf("devices = %d, want 0", got)
 	}
 }
 
@@ -233,16 +339,6 @@ func activeDevices(t *testing.T, db *sql.DB, userID string) []string {
 	return tokens
 }
 
-// remove marks a device removed without going through the service, which
-// has no removal path yet.
-func remove(t *testing.T, db *sql.DB, token string) {
-	t.Helper()
-	if _, err := db.ExecContext(context.Background(),
-		`UPDATE devices SET state = 'removed' WHERE token = $1`, token); err != nil {
-		t.Fatalf("removing the device: %v", err)
-	}
-}
-
 // countDevices counts every row in the devices table.
 func countDevices(t *testing.T, db *sql.DB) int {
 	t.Helper()
@@ -251,4 +347,13 @@ func countDevices(t *testing.T, db *sql.DB) int {
 		t.Fatalf("counting devices: %v", err)
 	}
 	return n
+}
+
+// pinUpdatedAt sets the device's timestamp, so a later write is visible.
+func pinUpdatedAt(t *testing.T, db *sql.DB, token string, when time.Time) {
+	t.Helper()
+	if _, err := db.ExecContext(context.Background(),
+		`UPDATE devices SET updated_at = $1 WHERE token = $2`, when, token); err != nil {
+		t.Fatalf("pinning the removal time: %v", err)
+	}
 }

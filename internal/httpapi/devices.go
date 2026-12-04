@@ -71,3 +71,17 @@ func (s *Server) registerDevice(w http.ResponseWriter, r *http.Request) {
 		UpdatedAt: device.UpdatedAt.UTC(),
 	})
 }
+
+// removeDevice withdraws a device token from its owner.
+//
+// The answer is 204 whatever the device was: the caller wants the device out
+// of service, and that is true either way.
+func (s *Server) removeDevice(w http.ResponseWriter, r *http.Request) {
+	if err := s.devices.Remove(r.Context(), r.PathValue("token")); err != nil {
+		s.log.ErrorContext(r.Context(), "removing a device", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not remove the device")
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}

@@ -61,3 +61,17 @@ func (s *Store) RegisterDevice(ctx context.Context, userID, token, platform stri
 	}
 	return device, nil
 }
+
+// RemoveDevice withdraws a token from service. It is a soft delete: the row
+// stays, so a device that was withdrawn can still be found.
+func (s *Store) RemoveDevice(ctx context.Context, token string) error {
+	// The condition is the idempotence: a removed device is not written
+	// again. No read before the write, so a concurrent registration cannot
+	// sneak a revive in between.
+	const query = `
+	UPDATE devices SET state = 'removed', updated_at = now()
+	WHERE token = $1 AND state = 'active';`
+
+	_, err := s.db.ExecContext(ctx, query, token)
+	return err
+}

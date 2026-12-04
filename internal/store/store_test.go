@@ -11,6 +11,22 @@ import (
 	"github.com/Farber98/challenge-notifications/internal/store"
 )
 
+// The pool's ceiling is set at startup: sql.DB opens as many connections as
+// it is asked for, and an unbounded pool is a requirement we do not meet.
+func TestConnectBoundsThePool(t *testing.T) {
+	t.Parallel()
+	db, err := store.Connect(context.Background(),
+		"postgres://teton:teton@localhost:5432/teton?sslmode=disable")
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer db.Close()
+
+	if got := db.Stats().MaxOpenConnections; got != 32 {
+		t.Errorf("max open connections = %d, want 32", got)
+	}
+}
+
 // A DSN that cannot be parsed cannot work later either, so it must not be
 // retried.
 func TestConnectFailsFastOnABadDSN(t *testing.T) {

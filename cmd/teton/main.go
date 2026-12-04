@@ -72,6 +72,8 @@ func run(logger *slog.Logger) error {
 	logger.Info("shutting down")
 	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	// The shutdown error joins the serve error, so a stop that did not
+	// finish is not reported as a clean stop.
 	return errors.Join(failed, server.Shutdown(shutdown))
 }
 

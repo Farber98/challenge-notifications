@@ -29,6 +29,7 @@ func New(devices *deviceregistry.Service, log *slog.Logger) *Server {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /devices", s.registerDevice)
+	mux.HandleFunc("DELETE /devices/{token}", s.removeDevice)
 	// The log sits outside the recoverer, so a panicking request still gets a
 	// line, and the status it shows is the 500 the recoverer answered.
 	return s.accessLog(s.recoverer(mux))
