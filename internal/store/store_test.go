@@ -11,29 +11,13 @@ import (
 	"github.com/Farber98/challenge-notifications/internal/store"
 )
 
-// The pool's ceiling is set at startup: sql.DB opens as many connections as
-// it is asked for, and an unbounded pool is a requirement we do not meet.
-func TestConnectBoundsThePool(t *testing.T) {
-	t.Parallel()
-	db, err := store.Connect(context.Background(),
-		"postgres://teton:teton@localhost:5432/teton?sslmode=disable")
-	if err != nil {
-		t.Fatalf("Connect: %v", err)
-	}
-	defer db.Close()
-
-	if got := db.Stats().MaxOpenConnections; got != 32 {
-		t.Errorf("max open connections = %d, want 32", got)
-	}
-}
-
 // A DSN that cannot be parsed cannot work later either, so it must not be
 // retried.
 func TestConnectFailsFastOnABadDSN(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
 	_, err := store.Connect(context.Background(),
-		"postgres://teton:teton@localhost:5432/teton?sslmode=nonsense")
+		"postgres://teton:teton@localhost/teton?sslmode=nonsense")
 	if err == nil {
 		t.Fatal("Connect accepted a DSN that cannot be parsed")
 	}
@@ -49,8 +33,10 @@ func TestConnectStopsWhenTheContextIsCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
+	// The context is already cancelled, so the pool never dials: the
+	// address is one nothing listens on.
 	_, err := store.Connect(ctx,
-		"postgres://teton:teton@localhost:5432/teton?sslmode=disable")
+		"postgres://teton:teton@127.0.0.1:1/teton?sslmode=disable")
 	if err != context.Canceled {
 		t.Errorf("err = %v, want context.Canceled", err)
 	}

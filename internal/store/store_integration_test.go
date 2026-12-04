@@ -30,6 +30,21 @@ func TestConnectReturnsAWorkingPool(t *testing.T) {
 	}
 }
 
+// The pool's ceiling is set at startup: sql.DB opens as many connections as
+// it is asked for, and an unbounded pool is a requirement we do not meet.
+func TestConnectBoundsThePool(t *testing.T) {
+	t.Parallel()
+	db, err := store.Connect(context.Background(), databaseURL(t, "postgres"))
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer db.Close()
+
+	if got := db.Stats().MaxOpenConnections; got != 32 {
+		t.Errorf("max open connections = %d, want 32", got)
+	}
+}
+
 // A database that does not exist is the server refusing us, not a server
 // that is still starting: Connect gives up at once instead of waiting.
 func TestConnectFailsFastWhenTheServerRefuses(t *testing.T) {
