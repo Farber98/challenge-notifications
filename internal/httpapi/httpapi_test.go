@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"bytes"
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/Farber98/challenge-notifications/internal/deviceregistry"
 	"github.com/Farber98/challenge-notifications/internal/httpapi"
+	"github.com/Farber98/challenge-notifications/internal/ingestion"
 	"github.com/Farber98/challenge-notifications/internal/store"
 )
 
@@ -37,12 +39,30 @@ func (f *fakeStore) RemoveDevice(ctx context.Context, token string) error {
 	return f.err
 }
 
+// fakeIngestion records what the ingestion was asked to store.
+type fakeIngestion struct {
+	event  store.Event
+	err    error
+	called bool
+}
+
+func (f *fakeIngestion) AcceptEvent(ctx context.Context, ev store.Event) (store.AcceptResult, error) {
+	f.called = true
+	f.event = ev
+	return store.AcceptResult{}, f.err
+}
+
+// newServer builds the surface with both services over the given stores.
+func newServer(devices *fakeStore, events *fakeIngestion, log *slog.Logger) *httpapi.Server {
+	return httpapi.New(deviceregistry.New(devices, log), ingestion.New(events, log), log)
+}
+
 // A panicking handler answers 500, and the request still reaches the log.
 func TestAPanickingHandlerAnswers500(t *testing.T) {
 	t.Parallel()
 	var lines bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&lines, nil))
-	server := httpapi.New(deviceregistry.New(&fakeStore{panics: true}, logger), logger)
+	server := newServer(&fakeStore{panics: true}, &fakeIngestion{}, logger)
 
 	recorder := httptest.NewRecorder()
 	server.Handler().ServeHTTP(recorder,
@@ -65,7 +85,7 @@ func TestRequestLogNamesTheRoute(t *testing.T) {
 	t.Parallel()
 	var lines bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&lines, nil))
-	server := httpapi.New(deviceregistry.New(&fakeStore{}, logger), logger)
+	server := newServer(&fakeStore{}, &fakeIngestion{}, logger)
 
 	server.Handler().ServeHTTP(httptest.NewRecorder(),
 		httptest.NewRequest("DELETE", "/devices/tok_a", nil))
@@ -92,4 +112,9 @@ func logLine(t *testing.T, lines, message string) string {
 	}
 	t.Fatalf("the log has no %q line:\n%s", message, lines)
 	return ""
+}
+
+// quietLogger keeps the service's log lines out of the test output.
+func quietLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }

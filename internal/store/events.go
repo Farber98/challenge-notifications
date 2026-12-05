@@ -23,7 +23,7 @@ const (
 	PriorityNormal = "normal"
 )
 
-// AcceptResult says what the intake did.
+// AcceptResult says what the ingestion did.
 type AcceptResult struct {
 	Stored  bool // the event was written by this call; false means it was a repeat
 	Targets int  // the devices the event was aimed at

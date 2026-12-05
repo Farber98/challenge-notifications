@@ -122,7 +122,7 @@ func mustRegister(t *testing.T, devices *store.Store, userID, token string) {
 	}
 }
 
-// event is an event the intake accepts. The priority is one the table's check
+// event is an event the ingestion accepts. The priority is one the table's check
 // constraint accepts.
 func event(eventID, recipient string) store.Event {
 	return store.Event{

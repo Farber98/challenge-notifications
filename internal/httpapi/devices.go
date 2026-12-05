@@ -3,15 +3,11 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"time"
 
 	"github.com/Farber98/challenge-notifications/internal/deviceregistry"
 )
-
-// maxBodyBytes caps a request body at 1 MiB.
-const maxBodyBytes = 1 << 20
 
 // registerDeviceRequest is the body of POST /devices.
 type registerDeviceRequest struct {
@@ -31,15 +27,8 @@ type registerDeviceResponse struct {
 
 // registerDevice binds a token to a user.
 func (s *Server) registerDevice(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
-	if err != nil {
-		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			writeError(w, http.StatusBadRequest, "invalid_request",
-				"the request body is larger than 1 MiB")
-			return
-		}
-		writeError(w, http.StatusBadRequest, "invalid_request",
-			"the body could not be read")
+	body, ok := readBody(w, r)
+	if !ok {
 		return
 	}
 

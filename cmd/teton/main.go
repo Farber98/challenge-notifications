@@ -17,6 +17,7 @@ import (
 	"github.com/Farber98/challenge-notifications/internal/config"
 	"github.com/Farber98/challenge-notifications/internal/deviceregistry"
 	"github.com/Farber98/challenge-notifications/internal/httpapi"
+	"github.com/Farber98/challenge-notifications/internal/ingestion"
 	"github.com/Farber98/challenge-notifications/internal/store"
 )
 
@@ -49,10 +50,12 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 
-	devices := deviceregistry.New(store.New(db), logger)
+	repository := store.New(db)
+	devices := deviceregistry.New(repository, logger)
+	events := ingestion.New(repository, logger)
 	server := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           httpapi.New(devices, logger).Handler(),
+		Handler:           httpapi.New(devices, events, logger).Handler(),
 		ReadTimeout:       15 * time.Second,
 		ReadHeaderTimeout: 5 * time.Second,
 		WriteTimeout:      15 * time.Second,

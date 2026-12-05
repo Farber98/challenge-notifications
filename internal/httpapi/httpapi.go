@@ -7,27 +7,35 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/Farber98/challenge-notifications/internal/deviceregistry"
+	"github.com/Farber98/challenge-notifications/internal/ingestion"
 )
+
+// maxBodyBytes caps a request body at 1 MiB.
+const maxBodyBytes = 1 << 20
 
 // Server is the HTTP surface.
 type Server struct {
 	devices *deviceregistry.Service
+	events  *ingestion.Service
 	log     *slog.Logger
 }
 
 // New builds the server.
-func New(devices *deviceregistry.Service, log *slog.Logger) *Server {
-	return &Server{devices: devices, log: log}
+func New(devices *deviceregistry.Service, events *ingestion.Service, log *slog.Logger) *Server {
+	return &Server{devices: devices, events: events, log: log}
 }
 
 // Handler returns the router with the routes and the middleware attached.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /notify", s.acceptEvent)
 	mux.HandleFunc("POST /devices", s.registerDevice)
 	mux.HandleFunc("DELETE /devices/{token}", s.removeDevice)
 	// The log sits outside the recoverer, so a panicking request still gets a
@@ -72,6 +80,23 @@ type statusRecorder struct {
 func (r *statusRecorder) WriteHeader(code int) {
 	r.status = code
 	r.ResponseWriter.WriteHeader(code)
+}
+
+// readBody reads a request body under the cap. It answers 400 itself when
+// the body cannot be read, and reports false.
+func readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			writeError(w, http.StatusBadRequest, "invalid_request",
+				"the request body is larger than 1 MiB")
+		} else {
+			writeError(w, http.StatusBadRequest, "invalid_request",
+				"the body could not be read")
+		}
+		return nil, false
+	}
+	return body, true
 }
 
 // errorBody is the one shape errors take.

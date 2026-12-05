@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -13,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Farber98/challenge-notifications/internal/deviceregistry"
-	"github.com/Farber98/challenge-notifications/internal/httpapi"
 	"github.com/Farber98/challenge-notifications/internal/store"
 )
 
@@ -143,7 +140,7 @@ func TestRegisterDeviceAnswersInternalErrorWhenTheStoreFails(t *testing.T) {
 	t.Parallel()
 	var lines bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&lines, nil))
-	server := httpapi.New(deviceregistry.New(&fakeStore{err: errors.New("the database is down")}, logger), logger)
+	server := newServer(&fakeStore{err: errors.New("the database is down")}, &fakeIngestion{}, logger)
 
 	recorder := httptest.NewRecorder()
 	server.Handler().ServeHTTP(recorder,
@@ -188,7 +185,7 @@ func TestRemoveDeviceAnswersInternalErrorWhenTheStoreFails(t *testing.T) {
 	t.Parallel()
 	var lines bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&lines, nil))
-	server := httpapi.New(deviceregistry.New(&fakeStore{err: errors.New("the database is down")}, logger), logger)
+	server := newServer(&fakeStore{err: errors.New("the database is down")}, &fakeIngestion{}, logger)
 
 	recorder := httptest.NewRecorder()
 	server.Handler().ServeHTTP(recorder, httptest.NewRequest("DELETE", "/devices/tok_a", nil))
@@ -204,8 +201,8 @@ func TestRemoveDeviceAnswersInternalErrorWhenTheStoreFails(t *testing.T) {
 // post sends a registration to the server and returns what it answered.
 func post(t *testing.T, fake *fakeStore, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	server := httpapi.New(deviceregistry.New(fake, logger), logger)
+	logger := quietLogger()
+	server := newServer(fake, &fakeIngestion{}, logger)
 
 	request := httptest.NewRequest("POST", "/devices", strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
@@ -217,8 +214,8 @@ func post(t *testing.T, fake *fakeStore, body string) *httptest.ResponseRecorder
 // remove sends a removal to the server and returns what it answered.
 func remove(t *testing.T, fake *fakeStore, path string) *httptest.ResponseRecorder {
 	t.Helper()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	server := httpapi.New(deviceregistry.New(fake, logger), logger)
+	logger := quietLogger()
+	server := newServer(fake, &fakeIngestion{}, logger)
 
 	request := httptest.NewRequest("DELETE", path, nil)
 	recorder := httptest.NewRecorder()
