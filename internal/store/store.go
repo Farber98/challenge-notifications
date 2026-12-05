@@ -86,3 +86,19 @@ func waitForDatabase(ctx context.Context, db *sql.DB) error {
 		}
 	}
 }
+
+// inTx runs fn in a transaction, so no call site forgets the rollback. The
+// rollback after a successful commit is a no-op the database answers with
+// sql.ErrTxDone.
+func inTx(ctx context.Context, db *sql.DB, fn func(*sql.Tx) error) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
