@@ -116,6 +116,84 @@ func TestTheTargetSetIsOneDeliveryRowPerDevice(t *testing.T) {
 	}
 }
 
+// A recipient with no device in service has no target: the store says so,
+// and it writes no delivery row.
+func TestARecipientWithNoDeviceHasNoTarget(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := testdb.New(t)
+	devices := store.New(db)
+
+	result, err := devices.AcceptEvent(ctx, event("evt_1", "user_1"))
+	if err != nil {
+		t.Fatalf("AcceptEvent: %v", err)
+	}
+	if result.Targets != 0 {
+		t.Errorf("Targets = %d, want 0: the recipient has no device", result.Targets)
+	}
+	if rows := deliveryRows(t, db, "evt_1"); len(rows) != 0 {
+		t.Errorf("deliveries = %d, want none", len(rows))
+	}
+}
+
+// A repeat is not stored again, and the store says so: the flag tells the
+// caller the event is the one we already have.
+func TestARepeatIsNotStoredAgain(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := testdb.New(t)
+	devices := store.New(db)
+
+	if _, err := devices.AcceptEvent(ctx, event("evt_1", "user_1")); err != nil {
+		t.Fatalf("AcceptEvent: %v", err)
+	}
+	result, err := devices.AcceptEvent(ctx, event("evt_1", "user_1"))
+	if err != nil {
+		t.Fatalf("AcceptEvent: %v", err)
+	}
+	if result.Stored {
+		t.Error("Stored = true, want false for a repeat")
+	}
+}
+
+// The stored event holds every field as it was sent, including a clock
+// nobody can parse: a strange clock is still the upstream's.
+func TestTheStoredEventHoldsTheFieldsAsTheyWereSent(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := testdb.New(t)
+	devices := store.New(db)
+
+	sent := store.Event{
+		EventID:         "evt_1",
+		RecipientUserID: "user_1",
+		Title:           "Fall detected, Room 14",
+		Body:            "Mrs. Hansen, please check immediately",
+		Priority:        store.PriorityHigh,
+		OccurredAt:      "not a clock",
+	}
+	if _, err := devices.AcceptEvent(ctx, sent); err != nil {
+		t.Fatalf("AcceptEvent: %v", err)
+	}
+
+	var title, body, priority, occurredAt string
+	if err := db.QueryRowContext(ctx,
+		"SELECT title, body, priority, occurred_at FROM events WHERE event_id = $1", "evt_1").
+		Scan(&title, &body, &priority, &occurredAt); err != nil {
+		t.Fatalf("reading the stored event: %v", err)
+	}
+	for _, field := range []struct{ name, got, want string }{
+		{"title", title, sent.Title},
+		{"body", body, sent.Body},
+		{"priority", priority, sent.Priority},
+		{"occurred_at", occurredAt, sent.OccurredAt},
+	} {
+		if field.got != field.want {
+			t.Errorf("%s = %q, want %q", field.name, field.got, field.want)
+		}
+	}
+}
+
 // The places are one and two: the order is the order we accepted the events
 // in, and the first event of a recipient holds place 1.
 func TestTheFirstEventHasPositionOneAndTheSecondHasPositionTwo(t *testing.T) {

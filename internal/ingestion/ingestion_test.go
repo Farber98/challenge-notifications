@@ -14,9 +14,10 @@ import (
 	"github.com/Farber98/challenge-notifications/internal/store"
 )
 
-// fakeStore records what the service asked for.
+// fakeStore answers with a result and records what the service asked for.
 type fakeStore struct {
 	event       store.Event
+	result      store.AcceptResult
 	called      bool
 	hasDeadline bool
 	deadline    time.Time
@@ -26,7 +27,7 @@ func (f *fakeStore) AcceptEvent(ctx context.Context, ev store.Event) (store.Acce
 	f.called = true
 	f.event = ev
 	f.deadline, f.hasDeadline = ctx.Deadline()
-	return store.AcceptResult{}, nil
+	return f.result, nil
 }
 
 // An event with no event id or no recipient is refused, and nothing is
@@ -108,6 +109,54 @@ func TestAcceptNormalisesAnUnknownPriority(t *testing.T) {
 		if !strings.Contains(warning, field) {
 			t.Errorf("the warning has no %s:\n%s", field, warning)
 		}
+	}
+}
+
+// An event with no target is reported: the warning names the event and the
+// recipient, so an event nobody can receive is visible.
+func TestAcceptReportsAnEventWithNoTarget(t *testing.T) {
+	t.Parallel()
+	var lines bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&lines, nil))
+	fake := &fakeStore{result: store.AcceptResult{Stored: true, Targets: 0}}
+	service := ingestion.New(fake, logger)
+
+	if err := service.Accept(t.Context(), event(store.PriorityNormal)); err != nil {
+		t.Fatalf("Accept: %v", err)
+	}
+	warning := logLine(t, lines.String(), "event with no target")
+	for _, field := range []string{`"level":"WARN"`, `"event_id":"evt_1"`, `"recipient_user_id":"user_1"`} {
+		if !strings.Contains(warning, field) {
+			t.Errorf("the warning has no %s:\n%s", field, warning)
+		}
+	}
+}
+
+// Only an event that was stored and had no target is reported: an event with
+// a target is not news, and a repeat is the event we already have.
+func TestAcceptReportsOnlyAnEventThatWasStoredWithNoTarget(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		result store.AcceptResult
+	}{
+		{"an event with a target", store.AcceptResult{Stored: true, Targets: 2}},
+		{"a repeat", store.AcceptResult{Stored: false, Targets: 0}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var lines bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&lines, nil))
+			fake := &fakeStore{result: tc.result}
+			service := ingestion.New(fake, logger)
+
+			if err := service.Accept(t.Context(), event(store.PriorityNormal)); err != nil {
+				t.Fatalf("Accept: %v", err)
+			}
+			if strings.Contains(lines.String(), `"msg":"event with no target"`) {
+				t.Errorf("%s was reported:\n%s", tc.name, lines.String())
+			}
+		})
 	}
 }
 

@@ -38,7 +38,7 @@ func TestTheSameEventTwiceIsOneEventAndOneTargetSet(t *testing.T) {
 	mustRegister(t, repository, "user_1", "tok_a")
 
 	for range 2 {
-		if code := postEvent(server, eventBody("evt_1", "user_1", firstTitle)); code != http.StatusAccepted {
+		if code := postEvent(server, eventBody("evt_1", "user_1", firstTitle)).Code; code != http.StatusAccepted {
 			t.Fatalf("status = %d, want %d", code, http.StatusAccepted)
 		}
 	}
@@ -70,7 +70,7 @@ func TestTwoConcurrentPostsOfOneEventAreOneEventAndOneTargetSet(t *testing.T) {
 	for i := range codes {
 		wg.Go(func() {
 			<-start
-			codes[i] = postEvent(server, eventBody("evt_1", "user_1", firstTitle))
+			codes[i] = postEvent(server, eventBody("evt_1", "user_1", firstTitle)).Code
 		})
 	}
 	close(start)
@@ -100,10 +100,10 @@ func TestARepeatWithAnotherRecipientChangesNothing(t *testing.T) {
 	mustRegister(t, repository, "user_1", "tok_a")
 	mustRegister(t, repository, "user_2", "tok_b")
 
-	if code := postEvent(server, eventBody("evt_1", "user_1", firstTitle)); code != http.StatusAccepted {
+	if code := postEvent(server, eventBody("evt_1", "user_1", firstTitle)).Code; code != http.StatusAccepted {
 		t.Fatalf("status = %d, want %d", code, http.StatusAccepted)
 	}
-	if code := postEvent(server, eventBody("evt_1", "user_2", "Fall detected, Room 14, again")); code != http.StatusAccepted {
+	if code := postEvent(server, eventBody("evt_1", "user_2", "Fall detected, Room 14, again")).Code; code != http.StatusAccepted {
 		t.Fatalf("status = %d, want %d", code, http.StatusAccepted)
 	}
 
@@ -136,6 +136,46 @@ func TestARepeatWithAnotherRecipientChangesNothing(t *testing.T) {
 	}
 }
 
+// An event for a recipient with no device is accepted and stored: it creates
+// no delivery row, and no device is invented for it.
+func TestAnEventWithNoTargetIsAcceptedAndStored(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
+	repository := store.New(db)
+	server := newServerOver(repository)
+
+	if code := postEvent(server, eventBody("evt_1", "user_1", firstTitle)).Code; code != http.StatusAccepted {
+		t.Fatalf("status = %d, want %d", code, http.StatusAccepted)
+	}
+	if rows := countRows(t, db, "SELECT count(*) FROM events WHERE event_id = $1", "evt_1"); rows != 1 {
+		t.Errorf("events = %d, want 1", rows)
+	}
+	if rows := countRows(t, db, "SELECT count(*) FROM deliveries WHERE event_id = $1", "evt_1"); rows != 0 {
+		t.Errorf("deliveries = %d, want 0", rows)
+	}
+	if rows := countRows(t, db, "SELECT count(*) FROM devices WHERE user_id = $1", "user_1"); rows != 0 {
+		t.Errorf("devices = %d, want 0", rows)
+	}
+}
+
+// An event with no target still takes a place: the next event for that
+// recipient holds the next place.
+func TestAnEventWithNoTargetStillTakesAPlace(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
+	repository := store.New(db)
+	server := newServerOver(repository)
+
+	for i, id := range []string{"evt_1", "evt_2"} {
+		if code := postEvent(server, eventBody(id, "user_1", firstTitle)).Code; code != http.StatusAccepted {
+			t.Fatalf("status = %d, want %d", code, http.StatusAccepted)
+		}
+		if place := placeOf(t, db, "user_1"); place != int64(i+1) {
+			t.Errorf("after %s the place = %d, want %d", id, place, i+1)
+		}
+	}
+}
+
 // The answer waits for the commit: the event, its place and its delivery rows
 // are in the database when the 202 is written, because the answer came after
 // the commit.
@@ -160,15 +200,17 @@ func TestTheAnswerWaitsForTheCommit(t *testing.T) {
 		FOR EACH ROW EXECUTE FUNCTION hold_the_commit()`)
 
 	start := time.Now()
-	code := postEvent(server, eventBody("evt_1", "user_1", firstTitle))
-	elapsed := time.Since(start)
+	answer := postEvent(server, eventBody("evt_1", "user_1", firstTitle))
 
-	if code != http.StatusAccepted {
-		t.Fatalf("status = %d, want %d", code, http.StatusAccepted)
+	if answer.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want %d", answer.Code, http.StatusAccepted)
 	}
-	if elapsed < commitHold {
-		t.Errorf("the answer took %v, want at least %v: it has to wait for the commit",
-			elapsed, commitHold)
+	// The answer is written after the commit, not after the handler is done:
+	// the trigger holds the commit, so an answer written sooner did not wait
+	// for it.
+	if waited := answer.wroteAt.Sub(start); waited < commitHold {
+		t.Errorf("the answer was written %v after the request, want at least %v: it has to wait for the commit",
+			waited, commitHold)
 	}
 	if rows := countRows(t, db, "SELECT count(*) FROM events WHERE event_id = $1", "evt_1"); rows != 1 {
 		t.Errorf("events = %d, want 1", rows)
@@ -197,7 +239,7 @@ func TestAFailedCommitAnswers500AndLeavesNoRows(t *testing.T) {
 	testdb.Exec(t, db, `ALTER TABLE deliveries ADD CONSTRAINT reject
 		FOREIGN KEY (event_id) REFERENCES gate (id) DEFERRABLE INITIALLY DEFERRED`)
 
-	if code := postEvent(server, eventBody("evt_1", "user_1", firstTitle)); code != http.StatusInternalServerError {
+	if code := postEvent(server, eventBody("evt_1", "user_1", firstTitle)).Code; code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want %d", code, http.StatusInternalServerError)
 	}
 	if rows := countRows(t, db, "SELECT count(*) FROM events WHERE event_id = $1", "evt_1"); rows != 0 {
@@ -225,15 +267,30 @@ func mustRegister(t *testing.T, repository *store.Store, userID, token string) {
 	}
 }
 
-// postEvent sends one event and returns the status the client got. It takes
-// no testing.T: it runs on worker goroutines, where a Fatalf would end the
+// response is what the client got: the status, and the moment it was written.
+type response struct {
+	*httptest.ResponseRecorder
+	wroteAt time.Time
+}
+
+// WriteHeader remembers when the status was written. The answer is the first
+// status written; a later one is a duplicate.
+func (r *response) WriteHeader(code int) {
+	if r.wroteAt.IsZero() {
+		r.wroteAt = time.Now()
+	}
+	r.ResponseRecorder.WriteHeader(code)
+}
+
+// postEvent sends one event and returns what the client got. It takes no
+// testing.T: it runs on worker goroutines, where a Fatalf would end the
 // wrong goroutine and the failure would be lost.
-func postEvent(server *httpapi.Server, body string) int {
-	recorder := httptest.NewRecorder()
+func postEvent(server *httpapi.Server, body string) *response {
+	recorder := &response{ResponseRecorder: httptest.NewRecorder()}
 	request := httptest.NewRequest("POST", "/notify", strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	server.Handler().ServeHTTP(recorder, request)
-	return recorder.Code
+	return recorder
 }
 
 // eventBody is an event the ingestion accepts.

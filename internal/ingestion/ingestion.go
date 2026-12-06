@@ -48,8 +48,16 @@ func (s *Service) Accept(ctx context.Context, event store.Event) error {
 	ctx, cancel := context.WithTimeout(ctx, acceptTimeout)
 	defer cancel()
 
-	if _, err := s.store.AcceptEvent(ctx, event); err != nil {
+	result, err := s.store.AcceptEvent(ctx, event)
+	if err != nil {
 		return err
+	}
+	// Nobody holds a device for the recipient: that is a fact about the
+	// world, not an error.
+	if result.Stored && result.Targets == 0 {
+		s.log.WarnContext(ctx, "event with no target",
+			"event_id", event.EventID,
+			"recipient_user_id", event.RecipientUserID)
 	}
 	return nil
 }
