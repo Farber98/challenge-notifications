@@ -50,7 +50,7 @@ func TestRegisterRequiresAUserAndAToken(t *testing.T) {
 			fake := &fakeStore{}
 			service := deviceregistry.New(fake, quietLogger())
 
-			_, err := service.Register(context.Background(), tc.userID, tc.token, "ios")
+			_, err := service.Register(t.Context(), tc.userID, tc.token, "ios")
 			if !errors.Is(err, deviceregistry.ErrInvalidRequest) {
 				t.Fatalf("err = %v, want ErrInvalidRequest", err)
 			}
@@ -66,7 +66,7 @@ func TestRegisterDefaultsThePlatform(t *testing.T) {
 	fake := &fakeStore{}
 	service := deviceregistry.New(fake, quietLogger())
 
-	if _, err := service.Register(context.Background(), "user_1", "tok_a", ""); err != nil {
+	if _, err := service.Register(t.Context(), "user_1", "tok_a", ""); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
 	if fake.platform != "ios" {
@@ -79,7 +79,7 @@ func TestRegisterKeepsTheGivenPlatform(t *testing.T) {
 	fake := &fakeStore{}
 	service := deviceregistry.New(fake, quietLogger())
 
-	if _, err := service.Register(context.Background(), "user_1", "tok_a", "android"); err != nil {
+	if _, err := service.Register(t.Context(), "user_1", "tok_a", "android"); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
 	if fake.platform != "android" {
@@ -92,7 +92,7 @@ func TestRegisterForwardsTheArgumentsUnchanged(t *testing.T) {
 	fake := &fakeStore{}
 	service := deviceregistry.New(fake, quietLogger())
 
-	if _, err := service.Register(context.Background(), "user_1", "  MiXeD  ", "ios"); err != nil {
+	if _, err := service.Register(t.Context(), "user_1", "  MiXeD  ", "ios"); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
 	if fake.token != "  MiXeD  " {
@@ -108,7 +108,7 @@ func TestRegisterMapsAConflict(t *testing.T) {
 	fake := &fakeStore{err: store.ErrConflict}
 	service := deviceregistry.New(fake, quietLogger())
 
-	_, err := service.Register(context.Background(), "user_1", "tok_a", "ios")
+	_, err := service.Register(t.Context(), "user_1", "tok_a", "ios")
 	if !errors.Is(err, deviceregistry.ErrConflict) {
 		t.Fatalf("err = %v, want ErrConflict", err)
 	}
@@ -121,7 +121,7 @@ func TestRegisterPassesAStoreFailureThrough(t *testing.T) {
 	fake := &fakeStore{err: failure}
 	service := deviceregistry.New(fake, quietLogger())
 
-	_, err := service.Register(context.Background(), "user_1", "tok_a", "ios")
+	_, err := service.Register(t.Context(), "user_1", "tok_a", "ios")
 	if !errors.Is(err, failure) {
 		t.Errorf("err = %v, want the store failure", err)
 	}
@@ -136,7 +136,7 @@ func TestRegisterReturnsTheDevice(t *testing.T) {
 	fake := &fakeStore{device: want}
 	service := deviceregistry.New(fake, quietLogger())
 
-	got, err := service.Register(context.Background(), "user_1", "tok_a", "ios")
+	got, err := service.Register(t.Context(), "user_1", "tok_a", "ios")
 	if err != nil {
 		t.Fatalf("Register: %v", err)
 	}
@@ -152,7 +152,7 @@ func TestRemoveForwardsTheTokenUnchanged(t *testing.T) {
 	fake := &fakeStore{}
 	service := deviceregistry.New(fake, quietLogger())
 
-	if err := service.Remove(context.Background(), "tok/with/slash"); err != nil {
+	if err := service.Remove(t.Context(), "tok/with/slash"); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 	if fake.token != "tok/with/slash" {
@@ -168,7 +168,7 @@ func TestRemovePassesAStoreFailureThrough(t *testing.T) {
 	fake := &fakeStore{err: failure}
 	service := deviceregistry.New(fake, quietLogger())
 
-	if err := service.Remove(context.Background(), "tok_a"); !errors.Is(err, failure) {
+	if err := service.Remove(t.Context(), "tok_a"); !errors.Is(err, failure) {
 		t.Errorf("err = %v, want the store failure", err)
 	}
 }
@@ -184,10 +184,10 @@ func TestEachChangeLogsTheDevice(t *testing.T) {
 	}}
 	service := deviceregistry.New(fake, logger)
 
-	if _, err := service.Register(context.Background(), "user_1", "tok_a", "ios"); err != nil {
+	if _, err := service.Register(t.Context(), "user_1", "tok_a", "ios"); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
-	if err := service.Remove(context.Background(), "tok_a"); err != nil {
+	if err := service.Remove(t.Context(), "tok_a"); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 

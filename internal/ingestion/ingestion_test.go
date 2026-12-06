@@ -46,7 +46,7 @@ func TestAcceptRequiresAnEventIDAndARecipient(t *testing.T) {
 			fake := &fakeStore{}
 			service := ingestion.New(fake, quietLogger())
 
-			err := service.Accept(context.Background(), store.Event{
+			err := service.Accept(t.Context(), store.Event{
 				EventID:         tc.eventID,
 				RecipientUserID: tc.recipient,
 			})
@@ -66,7 +66,7 @@ func TestAcceptKeepsTheHighLane(t *testing.T) {
 	fake := &fakeStore{}
 	service := ingestion.New(fake, quietLogger())
 
-	if err := service.Accept(context.Background(), event(store.PriorityHigh)); err != nil {
+	if err := service.Accept(t.Context(), event(store.PriorityHigh)); err != nil {
 		t.Fatalf("Accept: %v", err)
 	}
 	if fake.event.Priority != store.PriorityHigh {
@@ -80,7 +80,7 @@ func TestAcceptNormalisesAnAbsentPriority(t *testing.T) {
 	fake := &fakeStore{}
 	service := ingestion.New(fake, quietLogger())
 
-	if err := service.Accept(context.Background(), event("")); err != nil {
+	if err := service.Accept(t.Context(), event("")); err != nil {
 		t.Fatalf("Accept: %v", err)
 	}
 	if fake.event.Priority != store.PriorityNormal {
@@ -97,7 +97,7 @@ func TestAcceptNormalisesAnUnknownPriority(t *testing.T) {
 	fake := &fakeStore{}
 	service := ingestion.New(fake, logger)
 
-	if err := service.Accept(context.Background(), event("urgent")); err != nil {
+	if err := service.Accept(t.Context(), event("urgent")); err != nil {
 		t.Fatalf("Accept: %v", err)
 	}
 	if fake.event.Priority != store.PriorityNormal {
@@ -118,7 +118,7 @@ func TestAcceptGivesTheStoreADeadline(t *testing.T) {
 	fake := &fakeStore{}
 	service := ingestion.New(fake, quietLogger())
 
-	if err := service.Accept(context.Background(), event(store.PriorityNormal)); err != nil {
+	if err := service.Accept(t.Context(), event(store.PriorityNormal)); err != nil {
 		t.Fatalf("Accept: %v", err)
 	}
 	if !fake.hasDeadline {

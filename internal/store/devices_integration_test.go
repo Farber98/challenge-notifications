@@ -3,7 +3,6 @@
 package store_test
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -12,12 +11,13 @@ import (
 	"time"
 
 	"github.com/Farber98/challenge-notifications/internal/store"
+	"github.com/Farber98/challenge-notifications/internal/testdb"
 )
 
 func TestRegisterDeviceCreatesTheDevice(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	db := testDB(t)
+	ctx := t.Context()
+	db := testdb.New(t)
 	devices := store.New(db)
 
 	device, err := devices.RegisterDevice(ctx, "user_1", "tok_a", "ios")
@@ -46,8 +46,8 @@ func TestRegisterDeviceCreatesTheDevice(t *testing.T) {
 // The token is the identity: the database keeps it exactly as it arrived.
 func TestRegisterDeviceStoresTheTokenByteIdentical(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	db := testDB(t)
+	ctx := t.Context()
+	db := testdb.New(t)
 	devices := store.New(db)
 
 	const token = "  MiXeD  "
@@ -70,8 +70,8 @@ func TestRegisterDeviceStoresTheTokenByteIdentical(t *testing.T) {
 
 func TestRegisterDeviceTwiceKeepsOneDevice(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	db := testDB(t)
+	ctx := t.Context()
+	db := testdb.New(t)
 	devices := store.New(db)
 
 	first, err := devices.RegisterDevice(ctx, "user_1", "tok_a", "ios")
@@ -101,8 +101,8 @@ func TestRegisterDeviceRefusesAnotherUser(t *testing.T) {
 	t.Parallel()
 	for _, state := range []string{"active", "removed"} {
 		t.Run(state, func(t *testing.T) {
-			ctx := context.Background()
-			db := testDB(t)
+			ctx := t.Context()
+			db := testdb.New(t)
 			devices := store.New(db)
 
 			if _, err := devices.RegisterDevice(ctx, "user_1", "tok_a", "ios"); err != nil {
@@ -132,8 +132,8 @@ func TestRegisterDeviceRefusesAnotherUser(t *testing.T) {
 
 func TestRegisterDeviceEightUsersOneToken(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	db := testDB(t)
+	ctx := t.Context()
+	db := testdb.New(t)
 	devices := store.New(db)
 
 	var wg sync.WaitGroup
@@ -141,9 +141,7 @@ func TestRegisterDeviceEightUsersOneToken(t *testing.T) {
 	var created, conflicts int
 
 	for i := range 8 {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
+		wg.Go(func() {
 			_, err := devices.RegisterDevice(ctx, fmt.Sprintf("user_%d", i), "shared_token", "ios")
 			mu.Lock()
 			defer mu.Unlock()
@@ -155,7 +153,7 @@ func TestRegisterDeviceEightUsersOneToken(t *testing.T) {
 			default:
 				t.Errorf("unexpected error: %v", err)
 			}
-		}(i)
+		})
 	}
 	wg.Wait()
 
@@ -169,8 +167,8 @@ func TestRegisterDeviceEightUsersOneToken(t *testing.T) {
 
 func TestRemovedDeviceIsNotInTheFanOutSet(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	db := testDB(t)
+	ctx := t.Context()
+	db := testdb.New(t)
 	devices := store.New(db)
 
 	if _, err := devices.RegisterDevice(ctx, "user_1", "tok_a", "ios"); err != nil {
@@ -188,8 +186,8 @@ func TestRemovedDeviceIsNotInTheFanOutSet(t *testing.T) {
 
 func TestRegisterDeviceRevivesARemovedDevice(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	db := testDB(t)
+	ctx := t.Context()
+	db := testdb.New(t)
 	devices := store.New(db)
 
 	first, err := devices.RegisterDevice(ctx, "user_1", "tok_a", "ios")
@@ -221,8 +219,8 @@ func TestRegisterDeviceRevivesARemovedDevice(t *testing.T) {
 // device existed.
 func TestRemoveDeviceWithdrawsTheDevice(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	db := testDB(t)
+	ctx := t.Context()
+	db := testdb.New(t)
 	devices := store.New(db)
 
 	if _, err := devices.RegisterDevice(ctx, "user_1", "tok_a", "ios"); err != nil {
@@ -244,8 +242,8 @@ func TestRemoveDeviceWithdrawsTheDevice(t *testing.T) {
 // The removal records its time: updated_at is when the device was withdrawn.
 func TestRemoveDeviceSetsTheRemovalTime(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	db := testDB(t)
+	ctx := t.Context()
+	db := testdb.New(t)
 	devices := store.New(db)
 
 	if _, err := devices.RegisterDevice(ctx, "user_1", "tok_a", "ios"); err != nil {
@@ -270,8 +268,8 @@ func TestRemoveDeviceSetsTheRemovalTime(t *testing.T) {
 // time of the first removal.
 func TestRemoveDeviceTwiceWritesNothing(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	db := testDB(t)
+	ctx := t.Context()
+	db := testdb.New(t)
 	devices := store.New(db)
 
 	if _, err := devices.RegisterDevice(ctx, "user_1", "tok_a", "ios"); err != nil {
@@ -301,8 +299,8 @@ func TestRemoveDeviceTwiceWritesNothing(t *testing.T) {
 // service, which is what the caller asked for.
 func TestRemoveDeviceOnAnUnknownToken(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	db := testDB(t)
+	ctx := t.Context()
+	db := testdb.New(t)
 	devices := store.New(db)
 
 	if err := devices.RemoveDevice(ctx, "tok_never"); err != nil {
@@ -313,12 +311,20 @@ func TestRemoveDeviceOnAnUnknownToken(t *testing.T) {
 	}
 }
 
+// mustRegister puts a device in service for a user.
+func mustRegister(t *testing.T, devices *store.Store, userID, token string) {
+	t.Helper()
+	if _, err := devices.RegisterDevice(t.Context(), userID, token, "ios"); err != nil {
+		t.Fatalf("RegisterDevice: %v", err)
+	}
+}
+
 // activeDevices returns the tokens the fan-out set holds for a user. The
 // query is written out here rather than called, so the store carries no
 // method with no caller.
 func activeDevices(t *testing.T, db *sql.DB, userID string) []string {
 	t.Helper()
-	rows, err := db.QueryContext(context.Background(),
+	rows, err := db.QueryContext(t.Context(),
 		`SELECT token FROM devices WHERE user_id = $1 AND state = 'active' ORDER BY token`, userID)
 	if err != nil {
 		t.Fatalf("reading the fan-out set: %v", err)
@@ -343,7 +349,7 @@ func activeDevices(t *testing.T, db *sql.DB, userID string) []string {
 func countDevices(t *testing.T, db *sql.DB) int {
 	t.Helper()
 	var n int
-	if err := db.QueryRowContext(context.Background(), `SELECT count(*) FROM devices`).Scan(&n); err != nil {
+	if err := db.QueryRowContext(t.Context(), `SELECT count(*) FROM devices`).Scan(&n); err != nil {
 		t.Fatalf("counting devices: %v", err)
 	}
 	return n
@@ -352,7 +358,7 @@ func countDevices(t *testing.T, db *sql.DB) int {
 // pinUpdatedAt sets the device's timestamp, so a later write is visible.
 func pinUpdatedAt(t *testing.T, db *sql.DB, token string, when time.Time) {
 	t.Helper()
-	if _, err := db.ExecContext(context.Background(),
+	if _, err := db.ExecContext(t.Context(),
 		`UPDATE devices SET updated_at = $1 WHERE token = $2`, when, token); err != nil {
 		t.Fatalf("pinning the removal time: %v", err)
 	}

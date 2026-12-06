@@ -16,7 +16,7 @@ import (
 func TestConnectFailsFastOnABadDSN(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	_, err := store.Connect(context.Background(),
+	_, err := store.Connect(t.Context(),
 		"postgres://teton:teton@localhost/teton?sslmode=nonsense")
 	if err == nil {
 		t.Fatal("Connect accepted a DSN that cannot be parsed")
@@ -30,7 +30,7 @@ func TestConnectFailsFastOnABadDSN(t *testing.T) {
 // caller is not told the database was unreachable.
 func TestConnectStopsWhenTheContextIsCancelled(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	// The context is already cancelled, so the pool never dials: the
@@ -67,7 +67,7 @@ func TestConnectRetriesWhileTheDatabaseIsDown(t *testing.T) {
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 	defer cancel()
 
 	_, err = store.Connect(ctx, "postgres://teton:teton@"+listener.Addr().String()+"/teton?sslmode=disable")

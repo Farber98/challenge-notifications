@@ -3,19 +3,19 @@
 package store_test
 
 import (
-	"context"
 	"database/sql"
 	"testing"
 
 	"github.com/Farber98/challenge-notifications/internal/store"
+	"github.com/Farber98/challenge-notifications/internal/testdb"
 )
 
 // The target set is the recipient's devices and nobody else's: the fan-out
 // joins the two by string equality.
 func TestTheTargetSetIsTheRecipientsActiveDevices(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	db := testDB(t)
+	ctx := t.Context()
+	db := testdb.New(t)
 	devices := store.New(db)
 
 	mustRegister(t, devices, "user_1", "tok_a")
@@ -37,8 +37,8 @@ func TestTheTargetSetIsTheRecipientsActiveDevices(t *testing.T) {
 // A device that is out of service is not in the target set.
 func TestARemovedDeviceIsNotInTheTargetSet(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	db := testDB(t)
+	ctx := t.Context()
+	db := testdb.New(t)
 	devices := store.New(db)
 
 	mustRegister(t, devices, "user_1", "tok_a")
@@ -61,8 +61,8 @@ func TestARemovedDeviceIsNotInTheTargetSet(t *testing.T) {
 // afterwards is not in it.
 func TestADeviceRegisteredAfterTheAcceptIsNotInTheTargetSet(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	db := testDB(t)
+	ctx := t.Context()
+	db := testdb.New(t)
 	devices := store.New(db)
 
 	mustRegister(t, devices, "user_1", "tok_a")
@@ -82,8 +82,8 @@ func TestADeviceRegisteredAfterTheAcceptIsNotInTheTargetSet(t *testing.T) {
 // The set is written as rows: one per device, all of them for one event.
 func TestTheTargetSetIsOneDeliveryRowPerDevice(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	db := testDB(t)
+	ctx := t.Context()
+	db := testdb.New(t)
 	devices := store.New(db)
 
 	mustRegister(t, devices, "user_1", "tok_a")
@@ -114,14 +114,6 @@ func TestTheTargetSetIsOneDeliveryRowPerDevice(t *testing.T) {
 	}
 }
 
-// mustRegister puts a device in service for a user.
-func mustRegister(t *testing.T, devices *store.Store, userID, token string) {
-	t.Helper()
-	if _, err := devices.RegisterDevice(context.Background(), userID, token, "ios"); err != nil {
-		t.Fatalf("RegisterDevice: %v", err)
-	}
-}
-
 // event is an event the ingestion accepts. The priority is one the table's check
 // constraint accepts.
 func event(eventID, recipient string) store.Event {
@@ -147,7 +139,7 @@ type deliveryRow struct {
 // with no caller.
 func deliveryRows(t *testing.T, db *sql.DB, eventID string) []deliveryRow {
 	t.Helper()
-	rows, err := db.QueryContext(context.Background(),
+	rows, err := db.QueryContext(t.Context(),
 		`SELECT event_id, token, recipient_user_id FROM deliveries WHERE event_id = $1 ORDER BY token`,
 		eventID)
 	if err != nil {
