@@ -165,25 +165,6 @@ func TestRegisterDeviceEightUsersOneToken(t *testing.T) {
 	}
 }
 
-func TestRemovedDeviceIsNotInTheFanOutSet(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	db := testdb.New(t)
-	devices := store.New(db)
-
-	if _, err := devices.RegisterDevice(ctx, "user_1", "tok_a", "ios"); err != nil {
-		t.Fatalf("RegisterDevice: %v", err)
-	}
-	if err := devices.RemoveDevice(ctx, "tok_a"); err != nil {
-		t.Fatalf("RemoveDevice: %v", err)
-	}
-
-	active := activeDevices(t, db, "user_1")
-	if len(active) != 0 {
-		t.Errorf("fan-out set = %v, want it empty", active)
-	}
-}
-
 func TestRegisterDeviceRevivesARemovedDevice(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

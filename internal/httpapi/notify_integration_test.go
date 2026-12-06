@@ -187,9 +187,7 @@ func TestTheAnswerWaitsForTheCommit(t *testing.T) {
 
 	mustRegister(t, repository, "user_1", "tok_a")
 
-	// The trigger holds the transaction open, so the commit cannot happen
-	// before the hold is over, and the answer cannot be written before the
-	// commit.
+	// The trigger holds the commit, so the answer cannot be written before it.
 	testdb.Exec(t, db, fmt.Sprintf(`CREATE FUNCTION hold_the_commit() RETURNS trigger AS $$
 		BEGIN
 			PERFORM pg_sleep(%f);
@@ -205,9 +203,7 @@ func TestTheAnswerWaitsForTheCommit(t *testing.T) {
 	if answer.Code != http.StatusAccepted {
 		t.Fatalf("status = %d, want %d", answer.Code, http.StatusAccepted)
 	}
-	// The answer is written after the commit, not after the handler is done:
-	// the trigger holds the commit, so an answer written sooner did not wait
-	// for it.
+	// The answer is written after the commit, not after the handler is done.
 	if waited := answer.wroteAt.Sub(start); waited < commitHold {
 		t.Errorf("the answer was written %v after the request, want at least %v: it has to wait for the commit",
 			waited, commitHold)
