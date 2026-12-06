@@ -152,13 +152,13 @@ func TestTwoConcurrentEventsTakeTwoDifferentPlaces(t *testing.T) {
 
 	// The row is held while the first event is inside the transaction, so
 	// the second event really does arrive while the first one is there.
-	exec(t, db, `CREATE FUNCTION hold_the_place() RETURNS trigger AS $$
+	testdb.Exec(t, db, `CREATE FUNCTION hold_the_place() RETURNS trigger AS $$
 		BEGIN
 			PERFORM pg_sleep(0.2);
 			RETURN NEW;
 		END;
 		$$ LANGUAGE plpgsql`)
-	exec(t, db, `CREATE TRIGGER hold BEFORE INSERT OR UPDATE ON recipient_positions
+	testdb.Exec(t, db, `CREATE TRIGGER hold BEFORE INSERT OR UPDATE ON recipient_positions
 		FOR EACH ROW EXECUTE FUNCTION hold_the_place()`)
 
 	var wg sync.WaitGroup
@@ -223,11 +223,11 @@ func TestARolledBackIngestionLeavesNoHoleInThePositions(t *testing.T) {
 
 	// The fan-out cannot be written, so the ingestion fails after the place
 	// was taken and the transaction rolls back.
-	exec(t, db, `ALTER TABLE deliveries ADD CONSTRAINT reject CHECK (false)`)
+	testdb.Exec(t, db, `ALTER TABLE deliveries ADD CONSTRAINT reject CHECK (false)`)
 	if _, err := devices.AcceptEvent(ctx, event("evt_1", "user_1")); err == nil {
 		t.Fatal("AcceptEvent accepted an event whose deliveries cannot be written")
 	}
-	exec(t, db, `ALTER TABLE deliveries DROP CONSTRAINT reject`)
+	testdb.Exec(t, db, `ALTER TABLE deliveries DROP CONSTRAINT reject`)
 
 	if _, err := devices.AcceptEvent(ctx, event("evt_2", "user_1")); err != nil {
 		t.Fatalf("AcceptEvent: %v", err)
@@ -278,14 +278,6 @@ func positionOf(t *testing.T, db *sql.DB, eventID string) int64 {
 		t.Fatalf("the deliveries of %s = %d, want 1", eventID, len(rows))
 	}
 	return rows[0].position
-}
-
-// exec runs a statement the test needs.
-func exec(t *testing.T, db *sql.DB, query string) {
-	t.Helper()
-	if _, err := db.ExecContext(t.Context(), query); err != nil {
-		t.Fatalf("running the statement: %v", err)
-	}
 }
 
 // event is an event the ingestion accepts. The priority is one the table's check

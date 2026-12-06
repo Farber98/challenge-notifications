@@ -4,11 +4,13 @@ package httpapi_test
 
 import (
 	"database/sql"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Farber98/challenge-notifications/internal/deviceregistry"
 	"github.com/Farber98/challenge-notifications/internal/httpapi"
@@ -19,6 +21,11 @@ import (
 
 // firstTitle is the title the first post of an event carries.
 const firstTitle = "Fall detected, Room 14"
+
+// commitHold is how long a trigger keeps the transaction open. The commit
+// cannot happen before the hold is over, so an answer that arrives sooner
+// did not wait for the commit.
+const commitHold = 400 * time.Millisecond
 
 // The same event twice is one event and one target set, and both posts are
 // answered 202: a repeat is the event we already have.
@@ -129,6 +136,81 @@ func TestARepeatWithAnotherRecipientChangesNothing(t *testing.T) {
 	}
 }
 
+// The answer waits for the commit: the event, its place and its delivery rows
+// are in the database when the 202 is written, because the answer came after
+// the commit.
+func TestTheAnswerWaitsForTheCommit(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
+	repository := store.New(db)
+	server := newServerOver(repository)
+
+	mustRegister(t, repository, "user_1", "tok_a")
+
+	// The trigger holds the transaction open, so the commit cannot happen
+	// before the hold is over, and the answer cannot be written before the
+	// commit.
+	testdb.Exec(t, db, fmt.Sprintf(`CREATE FUNCTION hold_the_commit() RETURNS trigger AS $$
+		BEGIN
+			PERFORM pg_sleep(%f);
+			RETURN NEW;
+		END;
+		$$ LANGUAGE plpgsql`, commitHold.Seconds()))
+	testdb.Exec(t, db, `CREATE TRIGGER hold BEFORE INSERT ON events
+		FOR EACH ROW EXECUTE FUNCTION hold_the_commit()`)
+
+	start := time.Now()
+	code := postEvent(server, eventBody("evt_1", "user_1", firstTitle))
+	elapsed := time.Since(start)
+
+	if code != http.StatusAccepted {
+		t.Fatalf("status = %d, want %d", code, http.StatusAccepted)
+	}
+	if elapsed < commitHold {
+		t.Errorf("the answer took %v, want at least %v: it has to wait for the commit",
+			elapsed, commitHold)
+	}
+	if rows := countRows(t, db, "SELECT count(*) FROM events WHERE event_id = $1", "evt_1"); rows != 1 {
+		t.Errorf("events = %d, want 1", rows)
+	}
+	if rows := countRows(t, db, "SELECT count(*) FROM deliveries WHERE event_id = $1", "evt_1"); rows != 1 {
+		t.Errorf("deliveries = %d, want 1", rows)
+	}
+	if rows := countRows(t, db, "SELECT count(*) FROM recipient_positions WHERE recipient_user_id = $1", "user_1"); rows != 1 {
+		t.Errorf("places = %d, want 1", rows)
+	}
+}
+
+// A failed commit answers 500, and nothing is stored: the transaction rolled
+// back, so the event, its place and its delivery rows are gone.
+func TestAFailedCommitAnswers500AndLeavesNoRows(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
+	repository := store.New(db)
+	server := newServerOver(repository)
+
+	mustRegister(t, repository, "user_1", "tok_a")
+
+	// The foreign key is deferred, so the insert passes and the commit is
+	// what fails: the delivery points at a table with no rows.
+	testdb.Exec(t, db, `CREATE TABLE gate (id text PRIMARY KEY)`)
+	testdb.Exec(t, db, `ALTER TABLE deliveries ADD CONSTRAINT reject
+		FOREIGN KEY (event_id) REFERENCES gate (id) DEFERRABLE INITIALLY DEFERRED`)
+
+	if code := postEvent(server, eventBody("evt_1", "user_1", firstTitle)); code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d", code, http.StatusInternalServerError)
+	}
+	if rows := countRows(t, db, "SELECT count(*) FROM events WHERE event_id = $1", "evt_1"); rows != 0 {
+		t.Errorf("events = %d, want 0", rows)
+	}
+	if rows := countRows(t, db, "SELECT count(*) FROM deliveries WHERE event_id = $1", "evt_1"); rows != 0 {
+		t.Errorf("deliveries = %d, want 0", rows)
+	}
+	if rows := countRows(t, db, "SELECT count(*) FROM recipient_positions WHERE recipient_user_id = $1", "user_1"); rows != 0 {
+		t.Errorf("places = %d, want 0", rows)
+	}
+}
+
 // newServerOver wires the surface to a real store.
 func newServerOver(repository *store.Store) *httpapi.Server {
 	logger := quietLogger()
@@ -172,11 +254,12 @@ func placeOf(t *testing.T, db *sql.DB, recipient string) int64 {
 	return place
 }
 
-// countRows counts what one query returns.
-func countRows(t *testing.T, db *sql.DB, query, eventID string) int {
+// countRows counts what one query returns. The argument is the one the query
+// binds, so the name says what it is.
+func countRows(t *testing.T, db *sql.DB, query, arg string) int {
 	t.Helper()
 	var rows int
-	if err := db.QueryRowContext(t.Context(), query, eventID).Scan(&rows); err != nil {
+	if err := db.QueryRowContext(t.Context(), query, arg).Scan(&rows); err != nil {
 		t.Fatalf("counting rows: %v", err)
 	}
 	return rows

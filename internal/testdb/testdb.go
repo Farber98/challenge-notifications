@@ -57,6 +57,15 @@ func New(t *testing.T) *sql.DB {
 	return db
 }
 
+// Exec runs a statement in the test's own database. The statement is the
+// test's own: the fixture only carries it.
+func Exec(t *testing.T, db *sql.DB, query string) {
+	t.Helper()
+	if _, err := db.ExecContext(t.Context(), query); err != nil {
+		t.Fatalf("running the statement: %v", err)
+	}
+}
+
 // URL points the connection at one database on the test server.
 func URL(t *testing.T, dbName string) string {
 	t.Helper()
