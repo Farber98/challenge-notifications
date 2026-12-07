@@ -370,38 +370,3 @@ func event(eventID, recipient string) store.Event {
 		OccurredAt:      "2026-05-23T18:53:49Z",
 	}
 }
-
-// deliveryRow is one row of the deliveries table, as the test reads it.
-type deliveryRow struct {
-	eventID   string
-	token     string
-	recipient string
-	position  int64
-}
-
-// deliveryRows returns the delivery rows of an event, in token order. The
-// query is written here rather than called, so the store carries no reader
-// with no caller.
-func deliveryRows(t *testing.T, db *sql.DB, eventID string) []deliveryRow {
-	t.Helper()
-	rows, err := db.QueryContext(t.Context(),
-		`SELECT event_id, token, recipient_user_id, position FROM deliveries WHERE event_id = $1 ORDER BY token`,
-		eventID)
-	if err != nil {
-		t.Fatalf("reading the deliveries: %v", err)
-	}
-	defer rows.Close()
-
-	var found []deliveryRow
-	for rows.Next() {
-		var row deliveryRow
-		if err := rows.Scan(&row.eventID, &row.token, &row.recipient, &row.position); err != nil {
-			t.Fatalf("scanning the deliveries: %v", err)
-		}
-		found = append(found, row)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("reading the deliveries: %v", err)
-	}
-	return found
-}

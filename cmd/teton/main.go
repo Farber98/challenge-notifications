@@ -11,11 +11,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/Farber98/challenge-notifications/internal/config"
+	"github.com/Farber98/challenge-notifications/internal/delivery"
 	"github.com/Farber98/challenge-notifications/internal/deviceregistry"
+	"github.com/Farber98/challenge-notifications/internal/gateway"
 	"github.com/Farber98/challenge-notifications/internal/httpapi"
 	"github.com/Farber98/challenge-notifications/internal/ingestion"
 	"github.com/Farber98/challenge-notifications/internal/store"
@@ -53,6 +56,20 @@ func run(logger *slog.Logger) error {
 	repository := store.New(db)
 	devices := deviceregistry.New(repository, logger)
 	events := ingestion.New(repository, logger)
+	client := gateway.New(cfg.GatewayURL, gateway.Timeout)
+	deliveries := delivery.New(repository, client, cfg.DeliveryWorkers, cfg.DeliveryBatch, logger)
+
+	// The workers stop before the pool closes, so a push in flight still
+	// records its outcome. The defer order is what says so: this block
+	// comes after the pool's.
+	workerCtx, stopWorkers := context.WithCancel(ctx)
+	var workers sync.WaitGroup
+	workers.Go(func() { deliveries.Run(workerCtx) })
+	defer func() {
+		stopWorkers()
+		workers.Wait()
+	}()
+
 	server := &http.Server{
 		Addr:              cfg.ListenAddr,
 		Handler:           httpapi.New(devices, events, logger).Handler(),
@@ -73,6 +90,9 @@ func run(logger *slog.Logger) error {
 	failed := serve(ctx, server, listener)
 
 	logger.Info("shutting down")
+	// While the handler is installed, a signal only cancels the context.
+	// Releasing it makes a second signal end the process.
+	stop()
 	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	// The shutdown error joins the serve error, so a stop that did not
