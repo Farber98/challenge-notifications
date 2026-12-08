@@ -75,17 +75,34 @@ func TestAcceptKeepsTheHighLane(t *testing.T) {
 	}
 }
 
-// An absent priority takes the normal lane.
-func TestAcceptNormalisesAnAbsentPriority(t *testing.T) {
+// A priority the API names takes its own lane and is not reported: the log
+// says nothing about a value we know.
+func TestAcceptKeepsAKnownPriorityQuietly(t *testing.T) {
 	t.Parallel()
-	fake := &fakeStore{}
-	service := ingestion.New(fake, quietLogger())
-
-	if err := service.Accept(t.Context(), event("")); err != nil {
-		t.Fatalf("Accept: %v", err)
+	cases := []struct {
+		name     string
+		priority string
+	}{
+		{"normal", store.PriorityNormal},
+		{"absent", ""},
 	}
-	if fake.event.Priority != store.PriorityNormal {
-		t.Errorf("priority = %q, want %q", fake.event.Priority, store.PriorityNormal)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var lines bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&lines, nil))
+			fake := &fakeStore{}
+			service := ingestion.New(fake, logger)
+
+			if err := service.Accept(t.Context(), event(tc.priority)); err != nil {
+				t.Fatalf("Accept: %v", err)
+			}
+			if fake.event.Priority != store.PriorityNormal {
+				t.Errorf("priority = %q, want %q", fake.event.Priority, store.PriorityNormal)
+			}
+			if strings.Contains(lines.String(), `"msg":"unknown priority"`) {
+				t.Errorf("a known priority was reported:\n%s", lines.String())
+			}
+		})
 	}
 }
 

@@ -62,14 +62,14 @@ func (s *Service) Accept(ctx context.Context, event store.Event) error {
 	return nil
 }
 
-// lane maps the incoming priority to the lane the event waits in. Only
-// exactly "high" takes the high lane. An unknown value takes the normal
-// lane and is logged: an event is never lost over a routing hint.
+// lane maps the incoming priority to the lane the event waits in. A value the
+// API names takes its own lane quietly; any other value takes the normal lane
+// and is logged, because an event is never lost over a routing hint.
 func (s *Service) lane(ctx context.Context, event store.Event) string {
-	if event.Priority == store.PriorityHigh {
+	switch event.Priority {
+	case store.PriorityHigh:
 		return store.PriorityHigh
-	}
-	if event.Priority == "" {
+	case store.PriorityNormal, "":
 		return store.PriorityNormal
 	}
 	s.log.WarnContext(ctx, "unknown priority",
