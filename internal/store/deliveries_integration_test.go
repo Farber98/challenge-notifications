@@ -40,6 +40,78 @@ func TestAClaimedRowIsSendingAndCountsTheAttempt(t *testing.T) {
 	}
 }
 
+// The rows a crash left open are the ones a worker claimed and never
+// finished.
+func TestTheRowsACrashLeftOpenAreTheClaimedOnes(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := testdb.New(t)
+	repository := store.New(db)
+
+	mustRegister(t, repository, "user_1", "tok_a")
+	accept(t, repository, event("evt_1", "user_1"))
+
+	open, err := repository.ListSending(ctx)
+	if err != nil {
+		t.Fatalf("ListSending: %v", err)
+	}
+	if len(open) != 0 {
+		t.Fatalf("open = %d rows, want none: nothing was claimed", len(open))
+	}
+
+	if _, err := repository.Claim(ctx, 10); err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+
+	open, err = repository.ListSending(ctx)
+	if err != nil {
+		t.Fatalf("ListSending: %v", err)
+	}
+	if len(open) != 1 {
+		t.Fatalf("open = %d rows, want the claimed one", len(open))
+	}
+	row := open[0]
+	if row.EventID != "evt_1" || row.Token != "tok_a" {
+		t.Errorf("row = %+v, want the delivery", row)
+	}
+	if row.Attempts != 1 {
+		t.Errorf("attempts = %d, want 1: the claim charges it", row.Attempts)
+	}
+}
+
+// An open row carries the status of its last attempt: a crash leaves the row
+// after an answer, and the recovery writes that status forward.
+func TestAnOpenRowCarriesTheStatusOfItsLastAttempt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := testdb.New(t)
+	repository := store.New(db)
+
+	mustRegister(t, repository, "user_1", "tok_a")
+	accept(t, repository, event("evt_1", "user_1"))
+
+	if _, err := repository.Claim(ctx, 10); err != nil {
+		t.Fatalf("first Claim: %v", err)
+	}
+	if _, err := repository.Record(ctx, "evt_1", "tok_a", store.DeliveryPending, time.Now(), 500); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	if _, err := repository.Claim(ctx, 10); err != nil {
+		t.Fatalf("second Claim: %v", err)
+	}
+
+	open, err := repository.ListSending(ctx)
+	if err != nil {
+		t.Fatalf("ListSending: %v", err)
+	}
+	if len(open) != 1 {
+		t.Fatalf("open = %d rows, want the claimed one", len(open))
+	}
+	if open[0].LastStatus != 500 {
+		t.Errorf("last status = %d, want 500: the status of its last attempt", open[0].LastStatus)
+	}
+}
+
 // A claimed row carries what the push needs: the event's payload and the
 // device's platform.
 func TestAClaimedRowCarriesTheEventAndTheDevice(t *testing.T) {
@@ -843,8 +915,7 @@ func setNextAttempt(t *testing.T, db *sql.DB, eventID, token string, when time.T
 	}
 }
 
-// pinCreatedAt moves an event's arrival, so the claim's order does not
-// depend on two events landing in the same microsecond.
+// pinCreatedAt moves an event's arrival.
 func pinCreatedAt(t *testing.T, db *sql.DB, eventID string, when time.Time) {
 	t.Helper()
 	if _, err := db.ExecContext(t.Context(),

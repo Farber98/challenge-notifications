@@ -21,11 +21,13 @@ type Store interface {
 	Claim(ctx context.Context, limit int) ([]store.ClaimedDelivery, error)
 	Record(ctx context.Context, eventID, token string, state store.DeliveryState, nextAttemptAt time.Time, lastStatus int) (bool, error)
 	ExpireDevice(ctx context.Context, eventID, token string) error
+	ListSending(ctx context.Context) ([]store.SendingDelivery, error)
 }
 
 // Gateway is the push gateway, as far as this package is concerned.
 type Gateway interface {
 	Push(ctx context.Context, p gateway.Push) (gateway.Result, error)
+	Attempts(ctx context.Context) ([]gateway.Attempt, error)
 }
 
 const (
@@ -40,8 +42,9 @@ const (
 	firstBackoff = 200 * time.Millisecond
 	// maxBackoff is the longest a retry waits.
 	maxBackoff = 5 * time.Second
-	// recordTimeout is how long the outcome write gets. The push may have
-	// spent the whole push budget, and the row still has to land.
+	// recordTimeout is how long one attempt to write the outcome gets. A
+	// write that hangs gives its connection back, and the write is tried
+	// again.
 	recordTimeout = 10 * time.Second
 )
 
@@ -67,6 +70,54 @@ func (s *Service) Run(ctx context.Context) {
 		wg.Go(func() { s.work(ctx) })
 	}
 	wg.Wait()
+}
+
+// Open returns the deliveries a crash left open: the rows a worker claimed
+// and never finished. It is read before the workers start, so a row a live
+// worker holds is never taken for one.
+func (s *Service) Open(ctx context.Context) ([]store.SendingDelivery, error) {
+	return s.store.ListSending(ctx)
+}
+
+// Recover settles the rows a crash left open against the provider's log. It
+// waits out the provider's in-flight window before it asks, so a push the
+// provider took and has not written down is not sent again, and it retries
+// while the log is unreachable.
+func (s *Service) Recover(ctx context.Context, open []store.SendingDelivery, settle time.Duration) error {
+	if len(open) == 0 {
+		return nil
+	}
+	sleep(ctx, settle)
+	for {
+		attempts, err := s.gateway.Attempts(ctx)
+		if err != nil {
+			s.log.Warn("reading the provider ledger", "error", err)
+			sleep(ctx, pollInterval)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			continue
+		}
+		accepted := make(map[store.Pair]bool, len(attempts))
+		for _, a := range attempts {
+			if a.Status == http.StatusAccepted {
+				accepted[store.Pair{EventID: a.EventID, Token: a.Token}] = true
+			}
+		}
+		for _, row := range open {
+			state := store.DeliveryPending
+			status := row.LastStatus
+			switch {
+			case accepted[store.Pair{EventID: row.EventID, Token: row.Token}]:
+				state = store.DeliveryDelivered
+				status = http.StatusAccepted
+			case row.Attempts >= retryBudget:
+				state = store.DeliveryFailed
+			}
+			s.record(ctx, row.EventID, row.Token, state, time.Now(), status)
+		}
+		return nil
+	}
 }
 
 // work is one worker's loop: claim the rows that may go out, push them, and
@@ -110,10 +161,10 @@ func (s *Service) dispatch(ctx context.Context, w store.ClaimedDelivery) {
 		Priority:    w.Priority,
 	})
 
-	// The outcome gets its own budget, and it starts now: the push may
-	// have used all of its own, and the row still has to land.
-	outcome, cancelOutcome := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
-	defer cancelOutcome()
+	// The outcome outlives the worker: a push that was in flight when the
+	// worker stopped still has to write its row, and the write is retried
+	// until it lands.
+	outcome := context.WithoutCancel(ctx)
 
 	if err == nil && res.Status == http.StatusGone {
 		// A 410 is a device transition, not a row outcome: the token is
@@ -122,7 +173,7 @@ func (s *Service) dispatch(ctx context.Context, w store.ClaimedDelivery) {
 		return
 	}
 	state, at := s.classify(w, res, err)
-	s.record(outcome, w, state, at, res.Status)
+	s.record(outcome, w.EventID, w.Token, state, at, res.Status)
 }
 
 // classify turns one gateway answer into the row's next state and the time it
@@ -169,16 +220,20 @@ func (s *Service) retry(w store.ClaimedDelivery, status int) (store.DeliveryStat
 	return store.DeliveryPending, time.Now().Add(backoff(w.Attempts))
 }
 
-// record writes the outcome, and retries until it is written or the context
-// ends. A row left in sending blocks its recipient, so a failed write is not
-// something to walk away from.
-func (s *Service) record(ctx context.Context, w store.ClaimedDelivery, state store.DeliveryState, at time.Time, status int) {
+// record writes the outcome of one delivery, and retries until it is written
+// or the context ends. A row left in sending blocks every later event for its
+// recipient, so a failed write is not something to walk away from. Each
+// attempt has a deadline of its own, so a write that hangs gives its
+// connection back and the next attempt tries again.
+func (s *Service) record(ctx context.Context, eventID, token string, state store.DeliveryState, at time.Time, status int) {
 	for {
-		wrote, err := s.store.Record(ctx, w.EventID, w.Token, state, at, status)
+		attempt, cancel := context.WithTimeout(ctx, recordTimeout)
+		wrote, err := s.store.Record(attempt, eventID, token, state, at, status)
+		cancel()
 		if err == nil {
 			if !wrote {
 				s.log.Warn("a delivery moved on before its outcome was recorded",
-					"event_id", w.EventID, "token", w.Token)
+					"event_id", eventID, "token", token)
 			}
 			return
 		}

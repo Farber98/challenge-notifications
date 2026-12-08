@@ -39,8 +39,9 @@ func Connect(ctx context.Context, dsn string) (*sql.DB, error) {
 		return nil, err
 	}
 	// The pool is a ceiling, not an allocation: it opens connections on
-	// demand. It must be above the worker count, which arrives with the
-	// delivery workers.
+	// demand. The workers and the request handlers share it, so a burst of
+	// pushes can fill it and leave the ingest path waiting for a connection.
+	// TODO: find tuning best value.
 	db.SetMaxOpenConns(32)
 	db.SetMaxIdleConns(32)
 	db.SetConnMaxLifetime(30 * time.Minute)

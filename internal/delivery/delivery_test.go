@@ -360,7 +360,10 @@ func TestAPairWhoseFirstAttemptGotNoAnswerIsDeliveredByTheSecond(t *testing.T) {
 		{status: http.StatusAccepted},
 	}}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	// A batch of one, so the two attempts happen one after the other: the
+	// fake store has no gate, and a bigger batch would push the same pair
+	// twice at once.
+	service := delivery.New(st, gw, 1, 1, quietLogger())
 	first := dispatch(t, service, st)
 	if first.state != store.DeliveryPending {
 		t.Errorf("the first attempt left %q, want %q", first.state, store.DeliveryPending)
@@ -463,11 +466,12 @@ func TestAClaimThatFailsOnceIsClaimedAgain(t *testing.T) {
 	}
 }
 
-// A record that fails once is written on the second try.
-func TestARecordThatFailsOnceIsWrittenOnTheSecondTry(t *testing.T) {
+// A record that fails twice is written on the third try: the row is not
+// abandoned while the store is failing.
+func TestARecordThatFailsTwiceIsWrittenOnTheThirdTry(t *testing.T) {
 	t.Parallel()
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
-	st.failRecord = 1
+	st.failRecord = 2
 	gw := &fakeGateway{answers: []answer{{status: http.StatusAccepted}}}
 
 	service := delivery.New(st, gw, 1, 16, quietLogger())
@@ -555,6 +559,240 @@ func TestAPushInFlightWhenTheWorkerIsCancelledStillRecordsItsOutcome(t *testing.
 	}
 }
 
+// The rows a crash left open are read from the store.
+func TestTheOpenRowsAreReadFromTheStore(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore()
+	st.open = []store.SendingDelivery{{EventID: "evt_1", Token: "tok_a", Attempts: 1}}
+	gw := &fakeGateway{}
+
+	service := delivery.New(st, gw, 1, 16, quietLogger())
+	got, err := service.Open(t.Context())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if len(got) != 1 || got[0].EventID != "evt_1" {
+		t.Errorf("open = %+v, want the row the store holds", got)
+	}
+}
+
+// A row the provider accepted becomes delivered, and it is not sent again.
+func TestARowTheLedgerReportsAsAcceptedBecomesDelivered(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore()
+	st.open = []store.SendingDelivery{{EventID: "evt_1", Token: "tok_a", Attempts: 1}}
+	gw := &fakeGateway{attempts: []gateway.Attempt{
+		{EventID: "evt_1", Token: "tok_a", Status: http.StatusAccepted},
+	}}
+
+	service := delivery.New(st, gw, 1, 16, quietLogger())
+	if err := service.Recover(t.Context(), st.open, 0); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	got := nextRecord(t, st)
+	if got.state != store.DeliveryDelivered {
+		t.Errorf("state = %q, want %q", got.state, store.DeliveryDelivered)
+	}
+	if got.status != http.StatusAccepted {
+		t.Errorf("last status = %d, want %d: the provider accepted it",
+			got.status, http.StatusAccepted)
+	}
+}
+
+// The recovery sends nothing: the pairs the provider already took are the
+// workers' to leave alone.
+func TestTheRecoverySendsNothing(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore()
+	st.open = []store.SendingDelivery{{EventID: "evt_1", Token: "tok_a", Attempts: 1}}
+	gw := &fakeGateway{attempts: []gateway.Attempt{
+		{EventID: "evt_1", Token: "tok_a", Status: http.StatusAccepted},
+	}}
+
+	service := delivery.New(st, gw, 1, 16, quietLogger())
+	if err := service.Recover(t.Context(), st.open, 0); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	if got := gw.pushes(); len(got) != 0 {
+		t.Errorf("the recovery sent %d pushes, want none", len(got))
+	}
+}
+
+// A row the provider did not accept goes back to pending, and it keeps the
+// status of its last attempt.
+func TestARowTheProviderDidNotAcceptKeepsItsLastStatus(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore()
+	st.open = []store.SendingDelivery{{EventID: "evt_1", Token: "tok_a", Attempts: 1, LastStatus: 500}}
+	gw := &fakeGateway{}
+
+	service := delivery.New(st, gw, 1, 16, quietLogger())
+	if err := service.Recover(t.Context(), st.open, 0); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	got := nextRecord(t, st)
+	if got.state != store.DeliveryPending {
+		t.Errorf("state = %q, want %q", got.state, store.DeliveryPending)
+	}
+	if got.status != 500 {
+		t.Errorf("last status = %d, want 500: the status of its last attempt", got.status)
+	}
+}
+
+// An attempt the provider logged without answering it is not an acceptance.
+func TestAnAttemptTheProviderHeldIsNotAnAcceptance(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore()
+	st.open = []store.SendingDelivery{{EventID: "evt_1", Token: "tok_a", Attempts: 1}}
+	gw := &fakeGateway{attempts: []gateway.Attempt{
+		{EventID: "evt_1", Token: "tok_a", Status: 0},
+	}}
+
+	service := delivery.New(st, gw, 1, 16, quietLogger())
+	if err := service.Recover(t.Context(), st.open, 0); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	got := nextRecord(t, st)
+	if got.state != store.DeliveryPending {
+		t.Errorf("state = %q, want %q", got.state, store.DeliveryPending)
+	}
+}
+
+// A clean start has no open rows, so the recovery does not wait for the
+// provider and does not ask it.
+func TestARecoveryWithNoOpenRowsDoesNotAskTheLedger(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore()
+	gw := &fakeGateway{}
+
+	service := delivery.New(st, gw, 1, 16, quietLogger())
+	if err := service.Recover(t.Context(), nil, 50*time.Millisecond); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	if got := gw.askCount(); got != 0 {
+		t.Errorf("the ledger was asked %d times, want none", got)
+	}
+}
+
+// A write that fails is retried, not dropped: a row left in sending holds
+// its recipient.
+func TestARecoveryRetriesAWriteThatFails(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore()
+	st.open = []store.SendingDelivery{{EventID: "evt_1", Token: "tok_a", Attempts: 1}}
+	st.failRecord = 1
+	gw := &fakeGateway{}
+
+	service := delivery.New(st, gw, 1, 16, quietLogger())
+	if err := service.Recover(t.Context(), st.open, 0); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	got := nextRecord(t, st)
+	if got.state != store.DeliveryPending {
+		t.Errorf("state = %q, want %q", got.state, store.DeliveryPending)
+	}
+}
+
+// The recovery stops writing when the context ends: a write that cannot land
+// must not spin after the service is asked to stop.
+func TestTheRecoveryStopsWritingWhenTheContextEnds(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore()
+	st.open = []store.SendingDelivery{{EventID: "evt_1", Token: "tok_a", Attempts: 1}}
+	st.failRecord = 1 << 30
+	gw := &fakeGateway{}
+
+	service := delivery.New(st, gw, 1, 16, quietLogger())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- service.Recover(ctx, st.open, 0) }()
+
+	// The ledger is read before the write, so the recovery is inside the
+	// write when the context ends.
+	for range 200 {
+		if gw.askCount() >= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if gw.askCount() < 1 {
+		t.Fatal("the recovery never read the ledger")
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("err = %v, want nothing: the row waits for the next start", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the recovery did not stop when the context ended")
+	}
+}
+
+// The recovery waits out the provider's in-flight window before it asks, so
+// a push the provider took and has not written down is not sent again.
+func TestTheRecoveryWaitsBeforeItAsksTheLedger(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore()
+	st.open = []store.SendingDelivery{{EventID: "evt_1", Token: "tok_a", Attempts: 1}}
+	gw := &fakeGateway{}
+
+	service := delivery.New(st, gw, 1, 16, quietLogger())
+	const settle = 50 * time.Millisecond
+	started := time.Now()
+	if err := service.Recover(t.Context(), st.open, settle); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	if waited := gw.askedAt().Sub(started); waited < settle {
+		t.Errorf("the ledger was asked after %s, want the wait of %s", waited, settle)
+	}
+}
+
+// A ledger that cannot be reached is retried, and the row is left alone: an
+// unreadable log must not read as "the provider took nothing".
+func TestRecoveryRetriesWhileTheLedgerIsUnreachable(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore()
+	st.open = []store.SendingDelivery{{EventID: "evt_1", Token: "tok_a", Attempts: 1}}
+	gw := &fakeGateway{ledgerErr: errLedger}
+
+	service := delivery.New(st, gw, 1, 16, quietLogger())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- service.Recover(ctx, st.open, 0) }()
+
+	for range 200 {
+		if gw.askCount() >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v, want the context ended", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the recovery did not stop when the context ended")
+	}
+
+	select {
+	case got := <-st.records:
+		t.Errorf("the row was written as %q, want nothing written", got.state)
+	default:
+	}
+}
+
 // dispatch runs the service until it records one outcome.
 func dispatch(t *testing.T, service *delivery.Service, st *fakeStore) record {
 	t.Helper()
@@ -567,6 +805,18 @@ func dispatch(t *testing.T, service *delivery.Service, st *fakeStore) record {
 		return got
 	case <-time.After(2 * time.Second):
 		t.Fatal("the delivery was not recorded in time")
+		return record{}
+	}
+}
+
+// nextRecord waits for the outcome the store was asked to write.
+func nextRecord(t *testing.T, st *fakeStore) record {
+	t.Helper()
+	select {
+	case got := <-st.records:
+		return got
+	case <-time.After(2 * time.Second):
+		t.Fatal("the row was not written in time")
 		return record{}
 	}
 }
@@ -584,10 +834,14 @@ type record struct {
 // errStore is the failure the fake store hands out.
 var errStore = errors.New("the store is unavailable")
 
+// errLedger is the failure the fake provider's log hands out.
+var errLedger = errors.New("the provider's log is unreachable")
+
 // fakeStore is the store the delivery package sees.
 type fakeStore struct {
 	mu         sync.Mutex
 	queue      []store.ClaimedDelivery
+	open       []store.SendingDelivery
 	claims     int
 	limit      int
 	failClaim  int
@@ -666,6 +920,16 @@ func (f *fakeStore) ExpireDevice(ctx context.Context, eventID, token string) err
 	return nil
 }
 
+// ListSending returns the rows a crash left open.
+func (f *fakeStore) ListSending(ctx context.Context) ([]store.SendingDelivery, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.open, nil
+}
+
 // give adds a row to the queue, so a test can hand work to a worker that
 // already found the queue empty.
 func (f *fakeStore) give(row store.ClaimedDelivery) {
@@ -696,10 +960,14 @@ type answer struct {
 
 // fakeGateway is the push gateway the delivery package sees.
 type fakeGateway struct {
-	mu      sync.Mutex
-	answers []answer
-	sent    []gateway.Push
-	started chan struct{}
+	mu        sync.Mutex
+	answers   []answer
+	sent      []gateway.Push
+	attempts  []gateway.Attempt
+	ledgerErr error
+	asked     time.Time
+	asks      int
+	started   chan struct{}
 }
 
 func (f *fakeGateway) Push(ctx context.Context, p gateway.Push) (gateway.Result, error) {
@@ -739,6 +1007,32 @@ func (f *fakeGateway) pushes() []gateway.Push {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.sent
+}
+
+// Attempts returns the provider's log, and records when it was asked.
+func (f *fakeGateway) Attempts(ctx context.Context) ([]gateway.Attempt, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asks++
+	f.asked = time.Now()
+	if f.ledgerErr != nil {
+		return nil, f.ledgerErr
+	}
+	return f.attempts, nil
+}
+
+// askedAt is when the ledger was asked.
+func (f *fakeGateway) askedAt() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.asked
+}
+
+// askCount is how many times the ledger was asked.
+func (f *fakeGateway) askCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.asks
 }
 
 // waitForClaims waits until the store has been asked for work at least n

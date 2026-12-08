@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -191,6 +192,208 @@ func TestTheClientGivesUpAtItsOwnTimeout(t *testing.T) {
 	}
 	if waited := time.Since(started); waited >= gatewayDelay {
 		t.Errorf("the client waited %s, want its own timeout", waited)
+	}
+}
+
+// The client reads the provider's log and reports what the provider wrote.
+func TestTheClientReadsTheProvidersLog(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"attempts": [
+			{"event_id": "evt_1", "token": "tok_a", "status": 202, "received_at": 100.5},
+			{"event_id": "evt_2", "token": "tok_b", "status": 500, "received_at": 101.0}
+		]}`))
+	}))
+	defer server.Close()
+
+	client := gateway.New(server.URL, time.Second)
+	got, err := client.Attempts(t.Context())
+	if err != nil {
+		t.Fatalf("Attempts: %v", err)
+	}
+	want := []gateway.Attempt{
+		{EventID: "evt_1", Token: "tok_a", Status: 202},
+		{EventID: "evt_2", Token: "tok_b", Status: 500},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("attempts = %+v, want %+v", got, want)
+	}
+}
+
+// The client reads the provider's log at the path the log lives at.
+func TestTheClientReadsTheProvidersLogPath(t *testing.T) {
+	t.Parallel()
+	paths := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths <- r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"attempts": []}`))
+	}))
+	defer server.Close()
+
+	client := gateway.New(server.URL, time.Second)
+	if _, err := client.Attempts(t.Context()); err != nil {
+		t.Fatalf("Attempts: %v", err)
+	}
+	if got := <-paths; got != "/_stats" {
+		t.Errorf("path = %q, want /_stats", got)
+	}
+}
+
+// A push the provider logged without answering it has no numeric status:
+// the client reads it as zero, the same zero the store uses for a pair whose
+// push got no answer.
+func TestAnAttemptTheProviderHeldHasNoStatus(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"attempts": [
+			{"event_id": "evt_1", "token": "tok_a", "status": "dropped"}
+		]}`))
+	}))
+	defer server.Close()
+
+	client := gateway.New(server.URL, time.Second)
+	got, err := client.Attempts(t.Context())
+	if err != nil {
+		t.Fatalf("Attempts: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("attempts = %d, want the one the provider logged", len(got))
+	}
+	if got[0].Status != 0 {
+		t.Errorf("status = %d, want 0: the provider never answered it", got[0].Status)
+	}
+}
+
+// A status the client cannot read fails the read: it must not read as "not
+// accepted", because that resends a push the provider took.
+func TestAStatusTheClientCannotReadFailsTheRead(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"attempts": [
+			{"event_id": "evt_1", "token": "tok_a", "status": {"code": 202}}
+		]}`))
+	}))
+	defer server.Close()
+
+	client := gateway.New(server.URL, time.Second)
+	if _, err := client.Attempts(t.Context()); err == nil {
+		t.Fatal("Attempts returned no error, want the status it cannot read")
+	}
+}
+
+// A log the provider does not answer is an error, not an empty list: an
+// empty list would say the provider took nothing.
+func TestALogTheProviderDoesNotAnswerIsAnError(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+
+	client := gateway.New(server.URL, time.Second)
+	if _, err := client.Attempts(t.Context()); err == nil {
+		t.Fatal("Attempts returned no error, want the provider's answer")
+	}
+}
+
+// A ledger read that fails gives its connection back: the recovery asks again
+// and again while the provider is down.
+func TestAFailedLedgerReadGivesItsConnectionBack(t *testing.T) {
+	t.Parallel()
+	var connections atomic.Int64
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		// The body matters: a response without one can be reused whatever
+		// the client does with it.
+		_, _ = w.Write([]byte(`{"error":"the log is unavailable"}`))
+	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	server.Start()
+	defer server.Close()
+
+	client := gateway.New(server.URL, time.Second)
+	for range 2 {
+		if _, err := client.Attempts(t.Context()); err == nil {
+			t.Fatal("Attempts returned no error, want the provider's answer")
+		}
+	}
+
+	if got := connections.Load(); got != 1 {
+		t.Errorf("the server saw %d connections for two failed reads, want one", got)
+	}
+}
+
+// A status the provider wrote as a word is that number: an accepted push
+// must not read as one that was never answered.
+func TestAStatusTheProviderWroteAsAWordIsThatNumber(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"attempts": [
+			{"event_id": "evt_1", "token": "tok_a", "status": "202"}
+		]}`))
+	}))
+	defer server.Close()
+
+	client := gateway.New(server.URL, time.Second)
+	got, err := client.Attempts(t.Context())
+	if err != nil {
+		t.Fatalf("Attempts: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("attempts = %d, want the one the provider logged", len(got))
+	}
+	if got[0].Status != 202 {
+		t.Errorf("status = %d, want 202: the provider wrote the number as a word", got[0].Status)
+	}
+}
+
+// A status of null is no status: the provider logged the request without
+// answering it, which is the same as a word.
+func TestANullStatusHasNoNumber(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"attempts": [
+			{"event_id": "evt_1", "token": "tok_a", "status": null}
+		]}`))
+	}))
+	defer server.Close()
+
+	client := gateway.New(server.URL, time.Second)
+	got, err := client.Attempts(t.Context())
+	if err != nil {
+		t.Fatalf("Attempts: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("attempts = %d, want the one the provider logged", len(got))
+	}
+	if got[0].Status != 0 {
+		t.Errorf("status = %d, want 0: the provider never answered it", got[0].Status)
+	}
+}
+
+// A log without the list is a shape we do not understand: it fails the read
+// rather than reading as an empty log.
+func TestALogWithoutAnAttemptsListFailsTheRead(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"expired_tokens": []}`))
+	}))
+	defer server.Close()
+
+	client := gateway.New(server.URL, time.Second)
+	if _, err := client.Attempts(t.Context()); err == nil {
+		t.Fatal("Attempts returned no error, want the log it cannot read")
 	}
 }
 

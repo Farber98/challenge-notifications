@@ -9,6 +9,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -39,6 +41,58 @@ type Push struct {
 type Result struct {
 	Status     int
 	RetryAfter time.Duration
+}
+
+// Attempt is one push the provider logged.
+type Attempt struct {
+	EventID string
+	Token   string
+	// The provider's status. Zero when the provider logged the request
+	// without answering it.
+	Status int
+}
+
+// attempt is one entry of the provider's log as the provider writes it.
+type attempt struct {
+	EventID string `json:"event_id"`
+	Token   string `json:"token"`
+	Status  status `json:"status"`
+}
+
+// status is the provider's status for one logged push: a number when the
+// provider answers, a word or null when it logs the request without answering
+// it. A word or null reads as zero, the same zero the store uses for a pair
+// whose push got no answer. A shape we do not understand fails the read,
+// because it must not read as "not accepted".
+type status int
+
+func (s *status) UnmarshalJSON(data []byte) error {
+	text := strings.TrimSpace(string(data))
+	if strings.HasPrefix(text, `"`) {
+		var word string
+		if err := json.Unmarshal(data, &word); err != nil {
+			return err
+		}
+		// A number the provider wrote as a word is still that number.
+		if number, err := strconv.Atoi(word); err == nil {
+			*s = status(number)
+			return nil
+		}
+		*s = 0
+		return nil
+	}
+	// Null is the provider saying it has no status: it logged the request
+	// without answering it.
+	if text == "null" {
+		*s = 0
+		return nil
+	}
+	number, err := strconv.Atoi(text)
+	if err != nil {
+		return fmt.Errorf("the provider's status %s is not a number or a word", text)
+	}
+	*s = status(number)
+	return nil
 }
 
 // Client is the push gateway client.
@@ -91,4 +145,48 @@ func (c *Client) Push(ctx context.Context, p Push) (Result, error) {
 		res.RetryAfter = time.Duration(seconds) * time.Second
 	}
 	return res, nil
+}
+
+// Attempts returns the pushes the provider has logged. It is the ledger the
+// recovery reconciles against: it answers with every attempt the provider
+// has seen, so one call answers for every open row.
+func (c *Client) Attempts(ctx context.Context) ([]Attempt, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/_stats", nil)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	// The body is read whole, so the connection goes back to the pool: a
+	// ledger read that fails must not cost a connection.
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("the provider's log answered %s", resp.Status)
+	}
+
+	var body struct {
+		Attempts *[]attempt `json:"attempts"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return nil, err
+	}
+	// A log without the list is a shape we do not understand, and it must
+	// not read as "the provider took nothing": that would send every open
+	// row again.
+	if body.Attempts == nil {
+		return nil, errors.New("the provider's log has no attempts list")
+	}
+
+	out := make([]Attempt, 0, len(*body.Attempts))
+	for _, a := range *body.Attempts {
+		out = append(out, Attempt{EventID: a.EventID, Token: a.Token, Status: int(a.Status)})
+	}
+	return out, nil
 }

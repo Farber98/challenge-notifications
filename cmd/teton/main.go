@@ -59,12 +59,29 @@ func run(logger *slog.Logger) error {
 	client := gateway.New(cfg.GatewayURL, gateway.Timeout)
 	deliveries := delivery.New(repository, client, cfg.DeliveryWorkers, cfg.DeliveryBatch, logger)
 
-	// The workers stop before the pool closes, so a push in flight still
-	// records its outcome. The defer order is what says so: this block
-	// comes after the pool's.
+	// The rows a crash left open are read before the workers claim, so a
+	// row a live worker holds is never taken for one. They are resolved
+	// beside the workers, because the wait for the provider's log must not
+	// keep the service dark.
+	open, err := deliveries.Open(ctx)
+	if err != nil {
+		return err
+	}
+
+	// The workers and the recovery stop before the pool closes, so a push
+	// in flight still records its outcome. The defer order is what says so:
+	// this block comes after the pool's.
 	workerCtx, stopWorkers := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	workers.Go(func() { deliveries.Run(workerCtx) })
+	workers.Go(func() {
+		err := deliveries.Recover(workerCtx, open, gateway.Timeout)
+		// The recovery stops when the service is asked to stop, and the rows
+		// it holds wait for the next start. That is not a failure.
+		if err != nil && !errors.Is(err, context.Canceled) {
+			logger.Error("resolving the deliveries a crash left open", "error", err)
+		}
+	})
 	defer func() {
 		stopWorkers()
 		workers.Wait()

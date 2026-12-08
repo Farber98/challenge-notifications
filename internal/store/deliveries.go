@@ -18,6 +18,21 @@ const (
 	DeliveryCancelled DeliveryState = "cancelled"
 )
 
+// Pair is the deliveries key: one event aimed at one device.
+type Pair struct {
+	EventID string
+	Token   string
+}
+
+// SendingDelivery is a delivery in the sending state: a worker claimed it and
+// never finished it.
+type SendingDelivery struct {
+	EventID    string
+	Token      string
+	Attempts   int
+	LastStatus int
+}
+
 // ClaimedDelivery is a claimed delivery with what the push needs. The
 // recipient and the position stay in the row: the gate reads them in SQL, and
 // nothing outside the statement needs them.
@@ -108,6 +123,39 @@ func (s *Store) Claim(ctx context.Context, limit int) ([]ClaimedDelivery, error)
 		return nil, err
 	}
 	return claimed, nil
+}
+
+// ListSending returns the rows in the sending state.
+//
+// shortcut: this read must happen before the workers start. It takes every
+// sending row, and a row a live worker holds is sending too, so a later read
+// would hand the recovery a row the workers are pushing. Upgrade to an owner
+// column and a lease when a sweep or a second instance needs it.
+func (s *Store) ListSending(ctx context.Context) ([]SendingDelivery, error) {
+	// One statement, so the rows the recovery holds are the rows the
+	// workers cannot claim: only a pending row is claimable.
+	const query = `
+	SELECT event_id, token, attempts, COALESCE(last_status, 0) AS last_status
+	FROM deliveries WHERE state = 'sending';`
+
+	rows, err := s.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var open []SendingDelivery
+	for rows.Next() {
+		var d SendingDelivery
+		if err := rows.Scan(&d.EventID, &d.Token, &d.Attempts, &d.LastStatus); err != nil {
+			return nil, err
+		}
+		open = append(open, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return open, nil
 }
 
 // Record writes the outcome of one attempt. It reports whether it wrote a
