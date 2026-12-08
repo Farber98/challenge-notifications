@@ -292,6 +292,134 @@ func TestRemoveDeviceOnAnUnknownToken(t *testing.T) {
 	}
 }
 
+// Removing a device cancels its pending deliveries, and no push goes to that
+// token after the removal.
+func TestARemovalCancelsThePendingDeliveries(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := testdb.New(t)
+	repository := store.New(db)
+
+	mustRegister(t, repository, "user_1", "tok_a")
+	accept(t, repository, event("evt_1", "user_1"))
+
+	if err := repository.RemoveDevice(ctx, "tok_a"); err != nil {
+		t.Fatalf("RemoveDevice: %v", err)
+	}
+
+	if state := readDelivery(t, db, "evt_1", "tok_a").state; state != "cancelled" {
+		t.Errorf("state = %q, want %q", state, "cancelled")
+	}
+
+	// The cancelled row is not claimable, so the token gets no push.
+	claimed, err := repository.Claim(ctx, 10)
+	if err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+	for _, row := range claimed {
+		if row.Token == "tok_a" {
+			t.Errorf("the claim took %q after the removal", row.Token)
+		}
+	}
+}
+
+// Removing a device with an attempt in flight leaves it: the attempt is
+// already at the gateway, so it lands and is recorded as delivered.
+func TestARemovalLeavesAnAttemptInFlight(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := testdb.New(t)
+	repository := store.New(db)
+
+	mustRegister(t, repository, "user_1", "tok_a")
+	accept(t, repository, event("evt_1", "user_1"))
+
+	// A worker claims the row: the attempt is at the gateway.
+	claimed, err := repository.Claim(ctx, 10)
+	if err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+	if len(claimed) != 1 {
+		t.Fatalf("claimed = %d rows, want the one", len(claimed))
+	}
+
+	if err := repository.RemoveDevice(ctx, "tok_a"); err != nil {
+		t.Fatalf("RemoveDevice: %v", err)
+	}
+
+	if state := readDelivery(t, db, "evt_1", "tok_a").state; state != "sending" {
+		t.Errorf("state = %q, want %q", state, "sending")
+	}
+
+	// The worker's outcome still lands.
+	wrote, err := repository.Record(ctx, "evt_1", "tok_a",
+		store.DeliveryDelivered, time.Now(), 202)
+	if err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	if !wrote {
+		t.Error("the outcome was not written")
+	}
+	if state := readDelivery(t, db, "evt_1", "tok_a").state; state != "delivered" {
+		t.Errorf("state = %q, want %q", state, "delivered")
+	}
+}
+
+// The deliveries already delivered to that token stay recorded, with their
+// event id: the removal withdraws a device, it does not erase the history.
+func TestARemovalKeepsTheDeliveredRows(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := testdb.New(t)
+	repository := store.New(db)
+
+	mustRegister(t, repository, "user_1", "tok_a")
+	accept(t, repository, event("evt_1", "user_1"))
+	setState(t, db, "evt_1", "tok_a", "delivered")
+
+	if err := repository.RemoveDevice(ctx, "tok_a"); err != nil {
+		t.Fatalf("RemoveDevice: %v", err)
+	}
+
+	if state := readDelivery(t, db, "evt_1", "tok_a").state; state != "delivered" {
+		t.Errorf("state = %q, want %q", state, "delivered")
+	}
+}
+
+// The removal is whole: a failure in the cancellation leaves the device in
+// service and its deliveries pending.
+func TestARemovalThatFailsIsWhole(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := testdb.New(t)
+	repository := store.New(db)
+
+	mustRegister(t, repository, "user_1", "tok_a")
+	accept(t, repository, event("evt_1", "user_1"))
+
+	// The constraint makes the cancellation fail, so the removal stops in the
+	// middle and the transaction has to roll the device back.
+	if _, err := db.ExecContext(ctx,
+		`ALTER TABLE deliveries ADD CONSTRAINT no_cancelled CHECK (state <> 'cancelled')`); err != nil {
+		t.Fatalf("adding the constraint: %v", err)
+	}
+
+	if err := repository.RemoveDevice(ctx, "tok_a"); err == nil {
+		t.Fatal("RemoveDevice returned no error, want the constraint's")
+	}
+
+	var state string
+	if err := db.QueryRowContext(ctx, `SELECT state FROM devices WHERE token = $1`, "tok_a").Scan(&state); err != nil {
+		t.Fatalf("reading the device back: %v", err)
+	}
+	if state != string(store.DeviceActive) {
+		t.Errorf("device state = %q, want %q", state, store.DeviceActive)
+	}
+	if state := readDelivery(t, db, "evt_1", "tok_a").state; state != "pending" {
+		t.Errorf("state = %q, want %q", state, "pending")
+	}
+}
+
 // mustRegister puts a device in service for a user.
 func mustRegister(t *testing.T, devices *store.Store, userID, token string) {
 	t.Helper()

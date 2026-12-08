@@ -62,16 +62,31 @@ func (s *Store) RegisterDevice(ctx context.Context, userID, token, platform stri
 	return device, nil
 }
 
-// RemoveDevice withdraws a token from service. It is a soft delete: the row
-// stays, so a device that was withdrawn can still be found.
+// RemoveDevice withdraws a token from service and cancels the deliveries it
+// still holds. It is a soft delete: the row stays, so a device that was
+// withdrawn can still be found.
 func (s *Store) RemoveDevice(ctx context.Context, token string) error {
-	// The condition is the idempotence: a removed device is not written
-	// again. No read before the write, so a concurrent registration cannot
-	// sneak a revive in between.
-	const query = `
-	UPDATE devices SET state = 'removed', updated_at = now()
-	WHERE token = $1 AND state = 'active';`
+	return inTx(ctx, s.db, func(tx *sql.Tx) error {
+		// The condition is the idempotence: a removed device is not written
+		// again. No read before the write, so a concurrent registration cannot
+		// sneak a revive in between.
+		const device = `
+		UPDATE devices SET state = 'removed', updated_at = now()
+		WHERE token = $1 AND state = 'active';`
 
-	_, err := s.db.ExecContext(ctx, query, token)
-	return err
+		if _, err := tx.ExecContext(ctx, device, token); err != nil {
+			return err
+		}
+
+		// The deliveries that never reached the gateway are cancelled: the
+		// device is out of service, so the push would be an alert to a phone
+		// the operator withdrew. A row that is sending is left alone: its
+		// attempt is already at the gateway.
+		const cancel = `
+		UPDATE deliveries SET state = 'cancelled', updated_at = now()
+		WHERE token = $1 AND state = 'pending';`
+
+		_, err := tx.ExecContext(ctx, cancel, token)
+		return err
+	})
 }
