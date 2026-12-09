@@ -56,7 +56,14 @@ func run(logger *slog.Logger) error {
 	repository := store.New(db)
 	devices := deviceregistry.New(repository, logger)
 	events := ingestion.New(repository, logger)
-	client := gateway.New(cfg.GatewayURL, gateway.Timeout)
+	// The provider calls back on the base the operator gave us, and the
+	// path of the endpoint is the surface's own.
+	callbackURL := cfg.CallbackURL + httpapi.ConfirmPath
+	client := gateway.New(gateway.Options{
+		BaseURL:     cfg.GatewayURL,
+		Timeout:     gateway.Timeout,
+		CallbackURL: callbackURL,
+	})
 	deliveries := delivery.New(repository, client, cfg.DeliveryWorkers, cfg.DeliveryBatch, logger)
 
 	// The rows a crash left open are read before the workers claim, so a
@@ -89,7 +96,7 @@ func run(logger *slog.Logger) error {
 
 	server := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           httpapi.New(devices, events, logger).Handler(),
+		Handler:           httpapi.New(devices, events, deliveries, logger).Handler(),
 		ReadTimeout:       15 * time.Second,
 		ReadHeaderTimeout: 5 * time.Second,
 		WriteTimeout:      15 * time.Second,
@@ -102,7 +109,10 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	logger.Info("listening", "addr", cfg.ListenAddr)
+	// The callback URL is named here because the provider has to reach it:
+	// a base that points somewhere else loses every confirmation, and
+	// nothing else says so.
+	logger.Info("listening", "addr", cfg.ListenAddr, "callback", callbackURL)
 
 	failed := serve(ctx, server, listener)
 

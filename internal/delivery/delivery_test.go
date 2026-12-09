@@ -527,6 +527,65 @@ func TestADeliveryThatMovedOnIsLogged(t *testing.T) {
 	}
 }
 
+// A confirmation writes the row and is logged at info level as a delivery
+// confirmation, naming the event and the device and whether it wrote one.
+func TestAConfirmationWritesTheRowAndIsLoggedNamingTheEventAndTheDevice(t *testing.T) {
+	t.Parallel()
+	logs := &logCapture{}
+	service := delivery.New(newFakeStore(), &fakeGateway{}, 1, 16, slog.New(slog.NewJSONHandler(logs, nil)))
+
+	wrote, err := service.Confirm(t.Context(), delivery.Confirmation{
+		EventID:     "evt_1",
+		Token:       "tok_a",
+		DeliveredAt: time.Unix(100, 0),
+		Status:      delivery.StatusDelivered,
+	})
+	if err != nil {
+		t.Fatalf("Confirm: %v", err)
+	}
+	if !wrote {
+		t.Errorf("wrote = false, want true: the store wrote the row")
+	}
+
+	line := logs.String()
+	if !strings.Contains(line, `"msg":"delivery confirmation"`) {
+		t.Errorf("the log = %s, want the confirmation's own line", line)
+	}
+	if !strings.Contains(line, `"level":"INFO"`) {
+		t.Errorf("the log = %s, want an info level", line)
+	}
+	if !strings.Contains(line, `"event_id":"evt_1"`) || !strings.Contains(line, `"token":"tok_a"`) {
+		t.Errorf("the log = %s, want the event and the device named", line)
+	}
+	if !strings.Contains(line, `"wrote":true`) {
+		t.Errorf("the log = %s, want the fact that the row was written", line)
+	}
+}
+
+// A confirmation that is not a delivery writes nothing: a timestamp named
+// delivered_at on a delivery that did not happen is a lie.
+func TestAConfirmationThatIsNotDeliveredWritesNothing(t *testing.T) {
+	t.Parallel()
+	fake := newFakeStore()
+	service := delivery.New(fake, &fakeGateway{}, 1, 16, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+
+	wrote, err := service.Confirm(t.Context(), delivery.Confirmation{
+		EventID:     "evt_1",
+		Token:       "tok_a",
+		DeliveredAt: time.Unix(100, 0),
+		Status:      "failed",
+	})
+	if err != nil {
+		t.Fatalf("Confirm: %v", err)
+	}
+	if wrote {
+		t.Error("wrote = true, want false: the delivery did not happen")
+	}
+	if len(fake.confirmed) != 0 {
+		t.Errorf("the store was asked %d times, want none: the delivery did not happen", len(fake.confirmed))
+	}
+}
+
 // A push in flight when the worker is cancelled still records its outcome.
 func TestAPushInFlightWhenTheWorkerIsCancelledStillRecordsItsOutcome(t *testing.T) {
 	t.Parallel()
@@ -850,6 +909,8 @@ type fakeStore struct {
 	movedOn    bool
 	records    chan record
 	expired    chan string
+	confirmed  []confirmation
+	confirmErr error
 }
 
 func newFakeStore(queue ...store.ClaimedDelivery) *fakeStore {
@@ -928,6 +989,49 @@ func (f *fakeStore) ListSending(ctx context.Context) ([]store.SendingDelivery, e
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.open, nil
+}
+
+// Confirm records what the delivery service was asked to confirm.
+func (f *fakeStore) Confirm(ctx context.Context, eventID, token string, deliveredAt time.Time) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if f.confirmErr != nil {
+		return false, f.confirmErr
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.confirmed = append(f.confirmed, confirmation{eventID: eventID, token: token, at: deliveredAt})
+	return true, nil
+}
+
+// A confirmation that cannot be written comes back as a failure: the store
+// said no, and the service says so.
+func TestAConfirmationThatCannotBeWrittenIsAFailure(t *testing.T) {
+	t.Parallel()
+	fake := newFakeStore()
+	fake.confirmErr = errors.New("the database is down")
+	service := delivery.New(fake, &fakeGateway{}, 1, 16, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+
+	wrote, err := service.Confirm(t.Context(), delivery.Confirmation{
+		EventID:     "evt_1",
+		Token:       "tok_a",
+		DeliveredAt: time.Unix(100, 0),
+		Status:      delivery.StatusDelivered,
+	})
+	if err == nil {
+		t.Fatal("Confirm returned no error, want the store's failure")
+	}
+	if wrote {
+		t.Error("wrote = true, want false: the row was not written")
+	}
+}
+
+// confirmation is one confirmation the fake store was asked to record.
+type confirmation struct {
+	eventID string
+	token   string
+	at      time.Time
 }
 
 // give adds a row to the queue, so a test can hand work to a worker that

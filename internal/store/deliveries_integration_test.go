@@ -554,6 +554,62 @@ func TestARecordDoesNotWriteARowThatMovedOn(t *testing.T) {
 	}
 }
 
+// A confirmation lands on a row that is still sending: the outcome write
+// has not arrived yet, and the guard matches the row anyway.
+func TestAConfirmationLandsOnARowThatIsSending(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := testdb.New(t)
+	repository := store.New(db)
+
+	mustRegister(t, repository, "user_1", "tok_a")
+	accept(t, repository, event("evt_1", "user_1"))
+	setState(t, db, "evt_1", "tok_a", string(store.DeliverySending))
+
+	at := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	wrote, err := repository.Confirm(ctx, "evt_1", "tok_a", at)
+	if err != nil {
+		t.Fatalf("Confirm: %v", err)
+	}
+	if !wrote {
+		t.Fatal("Confirm wrote nothing, want the confirmation written")
+	}
+
+	row := readDelivery(t, db, "evt_1", "tok_a")
+	if !row.deliveredAt.Valid || !row.deliveredAt.Time.Equal(at) {
+		t.Errorf("delivered_at = %v, want %v", row.deliveredAt, at)
+	}
+}
+
+// A confirmation moves the row's clock: it is the last write to the row.
+func TestAConfirmationMovesTheRowsClock(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := testdb.New(t)
+	repository := store.New(db)
+
+	mustRegister(t, repository, "user_1", "tok_a")
+	accept(t, repository, event("evt_1", "user_1"))
+	setState(t, db, "evt_1", "tok_a", string(store.DeliverySending))
+	// The clock is pinned, so the assertion does not depend on the clock's
+	// precision.
+	pinned := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	setUpdatedAt(t, db, "evt_1", "tok_a", pinned)
+
+	wrote, err := repository.Confirm(ctx, "evt_1", "tok_a", time.Now())
+	if err != nil {
+		t.Fatalf("Confirm: %v", err)
+	}
+	if !wrote {
+		t.Fatal("Confirm wrote nothing, want the confirmation written")
+	}
+
+	row := readDelivery(t, db, "evt_1", "tok_a")
+	if !row.updatedAt.After(pinned) {
+		t.Errorf("updated_at = %s, want it moved past %s", row.updatedAt, pinned)
+	}
+}
+
 // The claim is what counts the attempt, so a row left sending is not back at
 // zero.
 func TestTheAttemptCountIsChargedByTheClaim(t *testing.T) {
@@ -880,14 +936,18 @@ type deliveryState struct {
 	attempts      int
 	lastStatus    sql.NullInt64
 	nextAttemptAt time.Time
+	deliveredAt   sql.NullTime
+	updatedAt     time.Time
 }
 
 func readDelivery(t *testing.T, db *sql.DB, eventID, token string) deliveryState {
 	t.Helper()
 	var row deliveryState
 	err := db.QueryRowContext(t.Context(),
-		`SELECT state, attempts, last_status, next_attempt_at FROM deliveries WHERE event_id = $1 AND token = $2`,
-		eventID, token).Scan(&row.state, &row.attempts, &row.lastStatus, &row.nextAttemptAt)
+		`SELECT state, attempts, last_status, next_attempt_at, delivered_at, updated_at
+		 FROM deliveries WHERE event_id = $1 AND token = $2`,
+		eventID, token).Scan(&row.state, &row.attempts, &row.lastStatus, &row.nextAttemptAt,
+		&row.deliveredAt, &row.updatedAt)
 	if err != nil {
 		t.Fatalf("reading the delivery: %v", err)
 	}
@@ -902,6 +962,16 @@ func setState(t *testing.T, db *sql.DB, eventID, token, state string) {
 		`UPDATE deliveries SET state = $3 WHERE event_id = $1 AND token = $2`,
 		eventID, token, state); err != nil {
 		t.Fatalf("setting the delivery state: %v", err)
+	}
+}
+
+// setUpdatedAt pins a delivery's clock, so a second write is visible.
+func setUpdatedAt(t *testing.T, db *sql.DB, eventID, token string, when time.Time) {
+	t.Helper()
+	if _, err := db.ExecContext(t.Context(),
+		`UPDATE deliveries SET updated_at = $3 WHERE event_id = $1 AND token = $2`,
+		eventID, token, when); err != nil {
+		t.Fatalf("pinning the delivery clock: %v", err)
 	}
 }
 

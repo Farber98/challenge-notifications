@@ -34,7 +34,7 @@ func TestThePushBodyCarriesTheDeviceAndTheEvent(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := gateway.New(server.URL, time.Second)
+	client := gateway.New(gateway.Options{BaseURL: server.URL, Timeout: time.Second})
 	want := map[string]any{
 		"device_token": "tok_a",
 		"platform":     "ios",
@@ -64,6 +64,38 @@ func TestThePushBodyCarriesTheDeviceAndTheEvent(t *testing.T) {
 	}
 }
 
+// The push body carries the callback URL, so the provider knows where to
+// send the delivery confirmation.
+func TestThePushBodyCarriesTheCallbackURL(t *testing.T) {
+	t.Parallel()
+	bodies := make(chan map[string]any, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var fields map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&fields); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		bodies <- fields
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer server.Close()
+
+	const callback = "http://service:8080/devices/confirm"
+	client := gateway.New(gateway.Options{BaseURL: server.URL, Timeout: time.Second, CallbackURL: callback})
+	if _, err := client.Push(t.Context(), gateway.Push{DeviceToken: "tok_a"}); err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+
+	select {
+	case got := <-bodies:
+		if got["callback_url"] != callback {
+			t.Errorf("callback_url = %v, want %q", got["callback_url"], callback)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the gateway got no body")
+	}
+}
+
 // The request reaches the provider's push path and says it is JSON.
 func TestTheRequestReachesThePushPathAndSaysItIsJSON(t *testing.T) {
 	t.Parallel()
@@ -76,7 +108,7 @@ func TestTheRequestReachesThePushPathAndSaysItIsJSON(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := gateway.New(server.URL, time.Second)
+	client := gateway.New(gateway.Options{BaseURL: server.URL, Timeout: time.Second})
 	if _, err := client.Push(t.Context(), gateway.Push{DeviceToken: "tok_a"}); err != nil {
 		t.Fatalf("Push: %v", err)
 	}
@@ -99,7 +131,7 @@ func TestABaseURLWithATrailingSlashStillReachesThePushEndpoint(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := gateway.New(server.URL+"/", time.Second)
+	client := gateway.New(gateway.Options{BaseURL: server.URL + "/", Timeout: time.Second})
 	if _, err := client.Push(t.Context(), gateway.Push{DeviceToken: "tok_a"}); err != nil {
 		t.Fatalf("Push: %v", err)
 	}
@@ -116,7 +148,7 @@ func TestTheClientReportsTheGatewayStatus(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := gateway.New(server.URL, time.Second)
+	client := gateway.New(gateway.Options{BaseURL: server.URL, Timeout: time.Second})
 	res, err := client.Push(t.Context(), gateway.Push{DeviceToken: "tok_a"})
 	if err != nil {
 		t.Fatalf("Push: %v", err)
@@ -135,7 +167,7 @@ func TestTheClientReadsTheRetryAfter(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := gateway.New(server.URL, time.Second)
+	client := gateway.New(gateway.Options{BaseURL: server.URL, Timeout: time.Second})
 	res, err := client.Push(t.Context(), gateway.Push{DeviceToken: "tok_a"})
 	if err != nil {
 		t.Fatalf("Push: %v", err)
@@ -159,7 +191,7 @@ func TestTheClientReportsTheStatusWhenTheBodyBreaks(t *testing.T) {
 	// The server complains about the truncated body; that is the point.
 	server.Config.ErrorLog = log.New(io.Discard, "", 0)
 
-	client := gateway.New(server.URL, time.Second)
+	client := gateway.New(gateway.Options{BaseURL: server.URL, Timeout: time.Second})
 	res, err := client.Push(t.Context(), gateway.Push{DeviceToken: "tok_a"})
 	if err != nil {
 		t.Fatalf("Push: %v, want the status the provider answered with", err)
@@ -181,7 +213,7 @@ func TestTheClientGivesUpAtItsOwnTimeout(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := gateway.New(server.URL, 50*time.Millisecond)
+	client := gateway.New(gateway.Options{BaseURL: server.URL, Timeout: 50 * time.Millisecond})
 	started := time.Now()
 	_, err := client.Push(t.Context(), gateway.Push{DeviceToken: "tok_a"})
 	if err == nil {
@@ -207,7 +239,7 @@ func TestTheClientReadsTheProvidersLog(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := gateway.New(server.URL, time.Second)
+	client := gateway.New(gateway.Options{BaseURL: server.URL, Timeout: time.Second})
 	got, err := client.Attempts(t.Context())
 	if err != nil {
 		t.Fatalf("Attempts: %v", err)
@@ -232,7 +264,7 @@ func TestTheClientReadsTheProvidersLogPath(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := gateway.New(server.URL, time.Second)
+	client := gateway.New(gateway.Options{BaseURL: server.URL, Timeout: time.Second})
 	if _, err := client.Attempts(t.Context()); err != nil {
 		t.Fatalf("Attempts: %v", err)
 	}
@@ -254,7 +286,7 @@ func TestAnAttemptTheProviderHeldHasNoStatus(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := gateway.New(server.URL, time.Second)
+	client := gateway.New(gateway.Options{BaseURL: server.URL, Timeout: time.Second})
 	got, err := client.Attempts(t.Context())
 	if err != nil {
 		t.Fatalf("Attempts: %v", err)
@@ -279,7 +311,7 @@ func TestAStatusTheClientCannotReadFailsTheRead(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := gateway.New(server.URL, time.Second)
+	client := gateway.New(gateway.Options{BaseURL: server.URL, Timeout: time.Second})
 	if _, err := client.Attempts(t.Context()); err == nil {
 		t.Fatal("Attempts returned no error, want the status it cannot read")
 	}
@@ -294,7 +326,7 @@ func TestALogTheProviderDoesNotAnswerIsAnError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := gateway.New(server.URL, time.Second)
+	client := gateway.New(gateway.Options{BaseURL: server.URL, Timeout: time.Second})
 	if _, err := client.Attempts(t.Context()); err == nil {
 		t.Fatal("Attempts returned no error, want the provider's answer")
 	}
@@ -319,7 +351,7 @@ func TestAFailedLedgerReadGivesItsConnectionBack(t *testing.T) {
 	server.Start()
 	defer server.Close()
 
-	client := gateway.New(server.URL, time.Second)
+	client := gateway.New(gateway.Options{BaseURL: server.URL, Timeout: time.Second})
 	for range 2 {
 		if _, err := client.Attempts(t.Context()); err == nil {
 			t.Fatal("Attempts returned no error, want the provider's answer")
@@ -343,7 +375,7 @@ func TestAStatusTheProviderWroteAsAWordIsThatNumber(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := gateway.New(server.URL, time.Second)
+	client := gateway.New(gateway.Options{BaseURL: server.URL, Timeout: time.Second})
 	got, err := client.Attempts(t.Context())
 	if err != nil {
 		t.Fatalf("Attempts: %v", err)
@@ -368,7 +400,7 @@ func TestANullStatusHasNoNumber(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := gateway.New(server.URL, time.Second)
+	client := gateway.New(gateway.Options{BaseURL: server.URL, Timeout: time.Second})
 	got, err := client.Attempts(t.Context())
 	if err != nil {
 		t.Fatalf("Attempts: %v", err)
@@ -391,7 +423,7 @@ func TestALogWithoutAnAttemptsListFailsTheRead(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := gateway.New(server.URL, time.Second)
+	client := gateway.New(gateway.Options{BaseURL: server.URL, Timeout: time.Second})
 	if _, err := client.Attempts(t.Context()); err == nil {
 		t.Fatal("Attempts returned no error, want the log it cannot read")
 	}
@@ -414,7 +446,7 @@ func TestTwoPushesShareOneConnection(t *testing.T) {
 	server.Start()
 	defer server.Close()
 
-	client := gateway.New(server.URL, time.Second)
+	client := gateway.New(gateway.Options{BaseURL: server.URL, Timeout: time.Second})
 	for range 2 {
 		if _, err := client.Push(t.Context(), gateway.Push{DeviceToken: "tok_a"}); err != nil {
 			t.Fatalf("Push: %v", err)

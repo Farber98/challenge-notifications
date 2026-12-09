@@ -3,6 +3,7 @@
 package httpapi_test
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"net/http"
@@ -12,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Farber98/challenge-notifications/internal/delivery"
 	"github.com/Farber98/challenge-notifications/internal/deviceregistry"
+	"github.com/Farber98/challenge-notifications/internal/gateway"
 	"github.com/Farber98/challenge-notifications/internal/httpapi"
 	"github.com/Farber98/challenge-notifications/internal/ingestion"
 	"github.com/Farber98/challenge-notifications/internal/store"
@@ -249,10 +252,23 @@ func TestAFailedCommitAnswers500AndLeavesNoRows(t *testing.T) {
 	}
 }
 
+// fakeGateway stands in for the provider. These tests never start the
+// workers, so it is never asked to push, and its ledger is empty.
+type fakeGateway struct{}
+
+func (f fakeGateway) Push(ctx context.Context, p gateway.Push) (gateway.Result, error) {
+	return gateway.Result{Status: http.StatusAccepted}, nil
+}
+
+func (f fakeGateway) Attempts(ctx context.Context) ([]gateway.Attempt, error) {
+	return nil, nil
+}
+
 // newServerOver wires the surface to a real store.
 func newServerOver(repository *store.Store) *httpapi.Server {
 	logger := quietLogger()
-	return httpapi.New(deviceregistry.New(repository, logger), ingestion.New(repository, logger), logger)
+	return httpapi.New(deviceregistry.New(repository, logger), ingestion.New(repository, logger),
+		delivery.New(repository, fakeGateway{}, 1, 16, logger), logger)
 }
 
 // mustRegister puts a device in service for a user.

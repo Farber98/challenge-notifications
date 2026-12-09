@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Farber98/challenge-notifications/internal/delivery"
 	"github.com/Farber98/challenge-notifications/internal/deviceregistry"
 	"github.com/Farber98/challenge-notifications/internal/httpapi"
 	"github.com/Farber98/challenge-notifications/internal/ingestion"
@@ -52,9 +54,22 @@ func (f *fakeIngestion) AcceptEvent(ctx context.Context, ev store.Event) (store.
 	return store.AcceptResult{}, f.err
 }
 
-// newServer builds the surface with both services over the given stores.
+// fakeConfirmations answers every confirmation, or fails when it is told to.
+type fakeConfirmations struct {
+	err error
+}
+
+func (f *fakeConfirmations) Confirm(ctx context.Context, c delivery.Confirmation) (bool, error) {
+	if f.err != nil {
+		return false, f.err
+	}
+	return true, nil
+}
+
+// newServer builds the surface over the given stores, with a fake for the
+// confirmations.
 func newServer(devices *fakeStore, events *fakeIngestion, log *slog.Logger) *httpapi.Server {
-	return httpapi.New(deviceregistry.New(devices, log), ingestion.New(events, log), log)
+	return httpapi.New(deviceregistry.New(devices, log), ingestion.New(events, log), &fakeConfirmations{}, log)
 }
 
 // A panicking handler answers 500, and the request still reaches the log.
@@ -99,6 +114,38 @@ func TestRequestLogNamesTheRoute(t *testing.T) {
 	}
 	if strings.Contains(request, "tok_a") {
 		t.Errorf("the log carries the token:\n%s", request)
+	}
+}
+
+// A confirmation that could not be written answers 202, and the failure is
+// in the log at error level, naming the delivery confirmation in the error
+// field: the provider sends it once, so an error would change nothing.
+func TestAConfirmationThatFailsAnswers202AndLogsTheFailure(t *testing.T) {
+	t.Parallel()
+	var lines bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&lines, nil))
+	server := httpapi.New(
+		deviceregistry.New(&fakeStore{}, logger),
+		ingestion.New(&fakeIngestion{}, logger),
+		&fakeConfirmations{err: errors.New("the database is down")},
+		logger)
+
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder,
+		httptest.NewRequest("POST", "/devices/confirm",
+			strings.NewReader(`{"event_id":"evt_1","device_token":"tok_a","delivered_at":1770000000.5,"status":"delivered"}`)))
+
+	if recorder.Code != http.StatusAccepted {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusAccepted)
+	}
+	if !strings.Contains(lines.String(), "delivery confirmation") {
+		t.Errorf("the log does not name the delivery confirmation:\n%s", lines.String())
+	}
+	if !strings.Contains(lines.String(), `"level":"ERROR"`) {
+		t.Errorf("the log is not at error level:\n%s", lines.String())
+	}
+	if !strings.Contains(lines.String(), `"error":"the database is down"`) {
+		t.Errorf("the log does not name the failure in the error field:\n%s", lines.String())
 	}
 }
 

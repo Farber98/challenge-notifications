@@ -37,6 +37,14 @@ type Push struct {
 	Priority    string `json:"priority"`
 }
 
+// pushBody is what the provider reads: the push, and where to send the
+// delivery confirmation.
+type pushBody struct {
+	Push
+	// The callback URL is absent when the client has none.
+	CallbackURL string `json:"callback_url,omitempty"`
+}
+
 // Result is what the gateway answered.
 type Result struct {
 	Status     int
@@ -95,14 +103,25 @@ func (s *status) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// Options holds the client's settings.
+type Options struct {
+	// BaseURL is where the provider listens.
+	BaseURL string
+	// Timeout bounds one push.
+	Timeout time.Duration
+	// CallbackURL is where the provider sends the delivery confirmation.
+	CallbackURL string
+}
+
 // Client is the push gateway client.
 type Client struct {
-	baseURL string
-	http    *http.Client
+	baseURL     string
+	callbackURL string
+	http        *http.Client
 }
 
 // New builds a client.
-func New(baseURL string, timeout time.Duration) *Client {
+func New(opts Options) *Client {
 	// The default transport knows things a hand-built one does not: the
 	// proxy from the environment, HTTP/2 and the dial timeout.
 	transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -112,15 +131,18 @@ func New(baseURL string, timeout time.Duration) *Client {
 	transport.MaxIdleConns = idleConnections
 	transport.MaxIdleConnsPerHost = idleConnections
 
+	// The base URL is trimmed of its trailing slash; the callback URL keeps
+	// its path, so it is not trimmed.
 	return &Client{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		http:    &http.Client{Timeout: timeout, Transport: transport},
+		baseURL:     strings.TrimRight(opts.BaseURL, "/"),
+		callbackURL: opts.CallbackURL,
+		http:        &http.Client{Timeout: opts.Timeout, Transport: transport},
 	}
 }
 
 // Push sends one push and reports what the gateway answered.
 func (c *Client) Push(ctx context.Context, p Push) (Result, error) {
-	body, err := json.Marshal(p)
+	body, err := json.Marshal(pushBody{Push: p, CallbackURL: c.callbackURL})
 	if err != nil {
 		return Result{}, err
 	}

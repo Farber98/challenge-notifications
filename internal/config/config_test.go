@@ -123,6 +123,66 @@ func TestLoadRefusesACountThatIsNotAPositiveNumber(t *testing.T) {
 	}
 }
 
+// The callback URL comes from the environment, without a trailing slash: the
+// path of the endpoint is joined to it.
+func TestLoadReadsTheCallbackURL(t *testing.T) {
+	setEnv(t)
+	t.Setenv("CALLBACK_URL", "http://service:8080/")
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load() = %v, want no error", err)
+	}
+	if cfg.CallbackURL != "http://service:8080" {
+		t.Errorf("CallbackURL = %q, want the value from the environment", cfg.CallbackURL)
+	}
+}
+
+// The callback URL's default is localhost on the port the service listens
+// on, so the two cannot drift apart.
+func TestLoadDefaultsTheCallbackURLToTheListenPort(t *testing.T) {
+	for _, c := range []struct{ listen, want string }{
+		{":8080", "http://localhost:8080"},
+		{"0.0.0.0:9091", "http://localhost:9091"},
+		{"localhost", "http://localhost:8080"},
+	} {
+		t.Run(c.listen, func(t *testing.T) {
+			setEnv(t)
+			t.Setenv("LISTEN_ADDR", c.listen)
+
+			cfg, err := config.Load()
+			if err != nil {
+				t.Fatalf("Load() = %v, want no error", err)
+			}
+			if cfg.CallbackURL != c.want {
+				t.Errorf("CallbackURL = %q, want %q", cfg.CallbackURL, c.want)
+			}
+		})
+	}
+}
+
+// A callback URL that is not an absolute http URL, or that carries a path, a
+// query or a fragment of its own, is refused.
+func TestLoadRefusesACallbackURLThatIsNotAnAbsoluteHTTPURL(t *testing.T) {
+	for _, value := range []string{
+		"://x", "localhost:8080", "http://", "ftp://host", "not a url",
+		"http://host/api", "http://host?token=1", "http://host#top",
+	} {
+		t.Run("CALLBACK_URL="+value, func(t *testing.T) {
+			setEnv(t)
+			t.Setenv("CALLBACK_URL", value)
+
+			_, err := config.Load()
+			if err == nil {
+				t.Fatalf("Load() = nil error, want one when CALLBACK_URL is %q", value)
+			}
+			if !strings.Contains(err.Error(), "CALLBACK_URL") {
+				t.Errorf("Load() = %v, want the error to name CALLBACK_URL", err)
+			}
+		})
+	}
+}
+
 // setEnv clears the environment the config reads, so a test does not inherit
 // a broken value from the shell.
 func setEnv(t *testing.T) {
@@ -130,6 +190,7 @@ func setEnv(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://teton:teton@localhost:5432/teton")
 	t.Setenv("LISTEN_ADDR", "")
 	t.Setenv("GATEWAY_URL", "")
+	t.Setenv("CALLBACK_URL", "")
 	t.Setenv("DELIVERY_WORKERS", "")
 	t.Setenv("DELIVERY_BATCH", "")
 }

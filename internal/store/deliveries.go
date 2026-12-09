@@ -178,6 +178,27 @@ func (s *Store) Record(ctx context.Context, eventID, token string, state Deliver
 	return affected > 0, nil
 }
 
+// Confirm records the gateway's delivery confirmation for one pair. It
+// reports whether it wrote a row: the first confirmation wins.
+func (s *Store) Confirm(ctx context.Context, eventID, token string, deliveredAt time.Time) (bool, error) {
+	// A confirmation belongs to a row that reached the provider: the row is
+	// sending until its outcome lands, and delivered once it has.
+	const query = `
+	UPDATE deliveries SET delivered_at = $3, updated_at = now()
+	WHERE event_id = $1 AND token = $2
+	  AND state IN ('sending','delivered') AND delivered_at IS NULL;`
+
+	res, err := s.db.ExecContext(ctx, query, eventID, token, deliveredAt)
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
+}
+
 // ExpireDevice takes a token out of service and ends the deliveries it still
 // holds, in one transaction.
 func (s *Store) ExpireDevice(ctx context.Context, eventID, token string) error {
@@ -191,8 +212,7 @@ func (s *Store) ExpireDevice(ctx context.Context, eventID, token string) error {
 			return err
 		}
 		// The rest of the token's deliveries are dead too: the provider
-		// will refuse them as well. The attempt is already expired, so
-		// only the rows that never reached the gateway are left.
+		// will refuse them as well.
 		const rest = `
 		UPDATE deliveries SET state = 'expired', updated_at = now()
 		WHERE token = $1 AND state = 'pending';`

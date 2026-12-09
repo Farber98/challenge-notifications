@@ -22,6 +22,7 @@ type Store interface {
 	Record(ctx context.Context, eventID, token string, state store.DeliveryState, nextAttemptAt time.Time, lastStatus int) (bool, error)
 	ExpireDevice(ctx context.Context, eventID, token string) error
 	ListSending(ctx context.Context) ([]store.SendingDelivery, error)
+	Confirm(ctx context.Context, eventID, token string, deliveredAt time.Time) (bool, error)
 }
 
 // Gateway is the push gateway, as far as this package is concerned.
@@ -29,6 +30,17 @@ type Gateway interface {
 	Push(ctx context.Context, p gateway.Push) (gateway.Result, error)
 	Attempts(ctx context.Context) ([]gateway.Attempt, error)
 }
+
+// Confirmation is the gateway's delivery confirmation for one pair.
+type Confirmation struct {
+	EventID     string
+	Token       string
+	DeliveredAt time.Time
+	Status      string
+}
+
+// StatusDelivered is the status the provider writes when the phone rang.
+const StatusDelivered = "delivered"
 
 const (
 	// pollInterval is how long we wait before we touch the database again:
@@ -118,6 +130,24 @@ func (s *Service) Recover(ctx context.Context, open []store.SendingDelivery, set
 		}
 		return nil
 	}
+}
+
+// Confirm records the gateway's delivery confirmation for one pair. It
+// reports whether it wrote a row.
+//
+// A confirmation that is not a delivery writes nothing: a timestamp named
+// delivered_at on a delivery that did not happen is a lie.
+func (s *Service) Confirm(ctx context.Context, c Confirmation) (bool, error) {
+	if c.Status != StatusDelivered {
+		return false, nil
+	}
+	wrote, err := s.store.Confirm(ctx, c.EventID, c.Token, c.DeliveredAt)
+	if err != nil {
+		return false, err
+	}
+	s.log.InfoContext(ctx, "delivery confirmation",
+		"event_id", c.EventID, "token", c.Token, "wrote", wrote)
+	return wrote, nil
 }
 
 // work is one worker's loop: claim the rows that may go out, push them, and

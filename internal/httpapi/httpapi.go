@@ -1,11 +1,12 @@
 // Package httpapi is the HTTP surface.
 //
-// It decodes a request, calls one service, and writes the response. It owns
-// status codes, error bodies and middleware, and it makes no decisions about
-// what the request means.
+// It decodes a request, calls the service that owns it, and writes the
+// response. It owns status codes, error bodies and middleware, and it makes
+// no decisions about what the request means.
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,23 +14,40 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/Farber98/challenge-notifications/internal/deviceregistry"
-	"github.com/Farber98/challenge-notifications/internal/ingestion"
+	"github.com/Farber98/challenge-notifications/internal/delivery"
+	"github.com/Farber98/challenge-notifications/internal/store"
 )
 
 // maxBodyBytes caps a request body at 1 MiB.
 const maxBodyBytes = 1 << 20
 
+// Devices registers and removes device tokens.
+type Devices interface {
+	Register(ctx context.Context, userID, token, platform string) (store.Device, error)
+	Remove(ctx context.Context, token string) error
+}
+
+// Events accepts an event and stores it.
+type Events interface {
+	Accept(ctx context.Context, event store.Event) error
+}
+
+// Confirmations records the gateway's delivery confirmations.
+type Confirmations interface {
+	Confirm(ctx context.Context, c delivery.Confirmation) (bool, error)
+}
+
 // Server is the HTTP surface.
 type Server struct {
-	devices *deviceregistry.Service
-	events  *ingestion.Service
-	log     *slog.Logger
+	devices       Devices
+	events        Events
+	confirmations Confirmations
+	log           *slog.Logger
 }
 
 // New builds the server.
-func New(devices *deviceregistry.Service, events *ingestion.Service, log *slog.Logger) *Server {
-	return &Server{devices: devices, events: events, log: log}
+func New(devices Devices, events Events, confirmations Confirmations, log *slog.Logger) *Server {
+	return &Server{devices: devices, events: events, confirmations: confirmations, log: log}
 }
 
 // Handler returns the router with the routes and the middleware attached.
@@ -38,6 +56,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /notify", s.acceptEvent)
 	mux.HandleFunc("POST /devices", s.registerDevice)
 	mux.HandleFunc("DELETE /devices/{token}", s.removeDevice)
+	mux.HandleFunc("POST "+ConfirmPath, s.confirmDelivery)
 	// The log sits outside the recoverer, so a panicking request still gets a
 	// line, and the status it shows is the 500 the recoverer answered.
 	return s.accessLog(s.recoverer(mux))

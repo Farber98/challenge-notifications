@@ -220,7 +220,8 @@ func TestRemoveDeviceWithdrawsTheDevice(t *testing.T) {
 	}
 }
 
-// The removal records its time: updated_at is when the device was withdrawn.
+// The removal records its time: it is the last write to the row, and the
+// clock carries it.
 func TestRemoveDeviceSetsTheRemovalTime(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -260,7 +261,7 @@ func TestRemoveDeviceTwiceWritesNothing(t *testing.T) {
 		t.Fatalf("first RemoveDevice: %v", err)
 	}
 
-	// Pin the removal time, so a second write would be visible.
+	// Pin the clock, so a second write would be visible.
 	pinned := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 	pinUpdatedAt(t, db, "tok_a", pinned)
 	if err := devices.RemoveDevice(ctx, "tok_a"); err != nil {
