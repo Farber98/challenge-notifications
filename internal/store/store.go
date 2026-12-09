@@ -33,17 +33,18 @@ func New(db *sql.DB) *Store {
 
 // Connect opens the database and waits for it to accept connections, so a
 // database that is still starting does not kill the service.
-func Connect(ctx context.Context, dsn string) (*sql.DB, error) {
+//
+// maxOpen is the pool's ceiling, not an alloc. It opens connections on demand.
+func Connect(ctx context.Context, dsn string, maxOpen int) (*sql.DB, error) {
+	if maxOpen < 1 {
+		return nil, fmt.Errorf("the pool size must be at least 1, got %d", maxOpen)
+	}
 	db, err := sql.Open("pgx", dsn)
 	if err != nil {
 		return nil, err
 	}
-	// The pool is a ceiling, not an allocation: it opens connections on
-	// demand. The workers and the request handlers share it, so a burst of
-	// pushes can fill it and leave the ingest path waiting for a connection.
-	// TODO: find tuning best value.
-	db.SetMaxOpenConns(32)
-	db.SetMaxIdleConns(32)
+	db.SetMaxOpenConns(maxOpen)
+	db.SetMaxIdleConns(maxOpen)
 	db.SetConnMaxLifetime(30 * time.Minute)
 
 	if err := waitForDatabase(ctx, db); err != nil {

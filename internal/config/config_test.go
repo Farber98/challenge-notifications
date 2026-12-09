@@ -69,6 +69,41 @@ func TestLoadReadsTheGatewayURLTheWorkerCountAndTheBatch(t *testing.T) {
 	}
 }
 
+// The two pools have their own ceilings, and each comes from the
+// environment.
+func TestLoadReadsThePoolSizes(t *testing.T) {
+	setEnv(t)
+	t.Setenv("INGEST_POOL_SIZE", "48")
+	t.Setenv("DELIVERY_POOL_SIZE", "24")
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load() = %v, want no error", err)
+	}
+	if cfg.IngestPoolSize != 48 {
+		t.Errorf("IngestPoolSize = %d, want the value from the environment", cfg.IngestPoolSize)
+	}
+	if cfg.DeliveryPoolSize != 24 {
+		t.Errorf("DeliveryPoolSize = %d, want the value from the environment", cfg.DeliveryPoolSize)
+	}
+}
+
+// The two pools have a ceiling of their own when nobody names one.
+func TestLoadDefaultsThePoolSizes(t *testing.T) {
+	setEnv(t)
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load() = %v, want no error", err)
+	}
+	if cfg.IngestPoolSize != 32 {
+		t.Errorf("IngestPoolSize = %d, want the default", cfg.IngestPoolSize)
+	}
+	if cfg.DeliveryPoolSize != 32 {
+		t.Errorf("DeliveryPoolSize = %d, want the default", cfg.DeliveryPoolSize)
+	}
+}
+
 func TestLoadDefaultsTheGatewayURLTheWorkerCountAndTheBatch(t *testing.T) {
 	setEnv(t)
 
@@ -105,7 +140,7 @@ func TestLoadRefusesAGatewayURLThatIsNotAnAbsoluteHTTPURL(t *testing.T) {
 }
 
 func TestLoadRefusesACountThatIsNotAPositiveNumber(t *testing.T) {
-	for _, name := range []string{"DELIVERY_WORKERS", "DELIVERY_BATCH"} {
+	for _, name := range []string{"DELIVERY_WORKERS", "DELIVERY_BATCH", "INGEST_POOL_SIZE", "DELIVERY_POOL_SIZE"} {
 		for _, value := range []string{"many", "0"} {
 			t.Run(name+"="+value, func(t *testing.T) {
 				setEnv(t)
@@ -193,4 +228,6 @@ func setEnv(t *testing.T) {
 	t.Setenv("CALLBACK_URL", "")
 	t.Setenv("DELIVERY_WORKERS", "")
 	t.Setenv("DELIVERY_BATCH", "")
+	t.Setenv("INGEST_POOL_SIZE", "")
+	t.Setenv("DELIVERY_POOL_SIZE", "")
 }

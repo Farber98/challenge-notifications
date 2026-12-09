@@ -22,12 +22,14 @@ const defaultPort = "8080"
 
 // Config holds the values an operator can change.
 type Config struct {
-	DatabaseURL     string
-	ListenAddr      string
-	GatewayURL      string
-	CallbackURL     string
-	DeliveryWorkers int
-	DeliveryBatch   int
+	DatabaseURL      string
+	ListenAddr       string
+	GatewayURL       string
+	CallbackURL      string
+	DeliveryWorkers  int
+	DeliveryBatch    int
+	IngestPoolSize   int
+	DeliveryPoolSize int
 }
 
 // Load reads the environment.
@@ -53,6 +55,22 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	cfg.DeliveryBatch = batch
+
+	// The two paths have their own pool, so each has its own ceiling. The
+	// ingest path answers inside a deadline, so its pool is sized for the
+	// burst's arrival rate; the delivery path's pool is sized above the
+	// claim's peak, so a claim storm cannot starve the outcome write.
+	ingestPool, err := positiveInt("INGEST_POOL_SIZE", cmp.Or(os.Getenv("INGEST_POOL_SIZE"), "32"))
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.IngestPoolSize = ingestPool
+
+	deliveryPool, err := positiveInt("DELIVERY_POOL_SIZE", cmp.Or(os.Getenv("DELIVERY_POOL_SIZE"), "32"))
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.DeliveryPoolSize = deliveryPool
 
 	if _, err := absoluteHTTP("GATEWAY_URL", cfg.GatewayURL); err != nil {
 		return Config{}, err

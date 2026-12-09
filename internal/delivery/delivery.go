@@ -137,11 +137,17 @@ func (s *Service) Recover(ctx context.Context, open []store.SendingDelivery, set
 //
 // A confirmation that is not a delivery writes nothing: a timestamp named
 // delivered_at on a delivery that did not happen is a lie.
+//
+// The write outlives the request that carried it: the provider sends the
+// callback once and nothing retries it, so a write that dies with the request
+// loses the evidence for good.
 func (s *Service) Confirm(ctx context.Context, c Confirmation) (bool, error) {
 	if c.Status != StatusDelivered {
 		return false, nil
 	}
-	wrote, err := s.store.Confirm(ctx, c.EventID, c.Token, c.DeliveredAt)
+	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+	defer cancel()
+	wrote, err := s.store.Confirm(write, c.EventID, c.Token, c.DeliveredAt)
 	if err != nil {
 		return false, err
 	}
@@ -254,11 +260,13 @@ func (s *Service) retry(w store.ClaimedDelivery, status int) (store.DeliveryStat
 // or the context ends. A row left in sending blocks every later event for its
 // recipient, so a failed write is not something to walk away from. Each
 // attempt has a deadline of its own, so a write that hangs gives its
-// connection back and the next attempt tries again.
+// connection back and the next attempt tries again. The interval between
+// attempts is the same backoff a retry gets, so a store that is down is asked
+// less often the longer it is down.
 func (s *Service) record(ctx context.Context, eventID, token string, state store.DeliveryState, at time.Time, status int) {
-	for {
-		attempt, cancel := context.WithTimeout(ctx, recordTimeout)
-		wrote, err := s.store.Record(attempt, eventID, token, state, at, status)
+	for attempt := 1; ; attempt++ {
+		write, cancel := context.WithTimeout(ctx, recordTimeout)
+		wrote, err := s.store.Record(write, eventID, token, state, at, status)
 		cancel()
 		if err == nil {
 			if !wrote {
@@ -268,7 +276,7 @@ func (s *Service) record(ctx context.Context, eventID, token string, state store
 			return
 		}
 		s.log.Warn("recording a delivery outcome", "error", err)
-		sleep(ctx, pollInterval)
+		sleep(ctx, backoff(attempt))
 		if ctx.Err() != nil {
 			return
 		}
@@ -290,8 +298,8 @@ func (s *Service) expire(ctx context.Context, w store.ClaimedDelivery) {
 	}
 }
 
-// backoff is the delay before the next attempt. It doubles with each attempt
-// and stops at the cap.
+// backoff is the delay before the next attempt, given how many attempts have
+// already been made. It doubles with each attempt and stops at the cap.
 func backoff(attempts int) time.Duration {
 	delay := firstBackoff
 	for i := 1; i < attempts; i++ {

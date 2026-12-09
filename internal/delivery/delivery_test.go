@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -482,6 +483,33 @@ func TestARecordThatFailsTwiceIsWrittenOnTheThirdTry(t *testing.T) {
 	}
 }
 
+// The write waits between attempts, and waits longer each time: the store is
+// asked less often the longer it is down.
+func TestTheOutcomeWriteWaitsBetweenItsAttempts(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore(claimed("evt_1", "tok_a", 1))
+	st.failRecord = 2
+	gw := &fakeGateway{answers: []answer{{status: http.StatusAccepted}}}
+
+	service := delivery.New(st, gw, 1, 16, quietLogger())
+	dispatch(t, service, st)
+
+	writes := st.writeTimes()
+	if len(writes) != 3 {
+		t.Fatalf("the store was asked %d times, want three", len(writes))
+	}
+	// The first wait is one backoff, the second is two. The bounds are
+	// one-sided on the low side, so a loaded machine cannot turn them red.
+	first := writes[1].Sub(writes[0])
+	second := writes[2].Sub(writes[1])
+	if first < 150*time.Millisecond || first > 2*time.Second {
+		t.Errorf("the first retry came %s after the first attempt, want the backoff", first)
+	}
+	if second < 300*time.Millisecond || second > 4*time.Second {
+		t.Errorf("the second retry came %s after the first, want the interval to have doubled", second)
+	}
+}
+
 // An expiry that fails once is retried.
 func TestAnExpiryThatFailsOnceIsRetried(t *testing.T) {
 	t.Parallel()
@@ -583,6 +611,62 @@ func TestAConfirmationThatIsNotDeliveredWritesNothing(t *testing.T) {
 	}
 	if len(fake.confirmed) != 0 {
 		t.Errorf("the store was asked %d times, want none: the delivery did not happen", len(fake.confirmed))
+	}
+}
+
+// The confirmation write outlives the request that carried it: the provider
+// sends the callback once and nothing retries it, so a write that dies with
+// the request loses the evidence for good.
+func TestTheConfirmationWriteOutlivesTheRequestThatCarriedIt(t *testing.T) {
+	t.Parallel()
+	fake := newFakeStore()
+	service := delivery.New(fake, &fakeGateway{}, 1, 16, quietLogger())
+
+	// The caller goes away before the write lands.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	wrote, err := service.Confirm(ctx, delivery.Confirmation{
+		EventID:     "evt_1",
+		Token:       "tok_a",
+		DeliveredAt: time.Unix(100, 0),
+		Status:      delivery.StatusDelivered,
+	})
+	if err != nil {
+		t.Fatalf("Confirm: %v", err)
+	}
+	if !wrote {
+		t.Error("wrote = false, want true: the write outlived the request")
+	}
+	if len(fake.confirmed) != 1 {
+		t.Errorf("the store was asked %d times, want one", len(fake.confirmed))
+	}
+}
+
+// The confirmation write carries a deadline of its own, so it cannot hold a
+// connection forever.
+func TestTheConfirmationWriteCarriesADeadlineOfItsOwn(t *testing.T) {
+	t.Parallel()
+	fake := newFakeStore()
+	service := delivery.New(fake, &fakeGateway{}, 1, 16, quietLogger())
+
+	// The request carries no deadline of its own, so the write's deadline
+	// is the service's.
+	if _, err := service.Confirm(t.Context(), delivery.Confirmation{
+		EventID:     "evt_1",
+		Token:       "tok_a",
+		DeliveredAt: time.Unix(100, 0),
+		Status:      delivery.StatusDelivered,
+	}); err != nil {
+		t.Fatalf("Confirm: %v", err)
+	}
+
+	if len(fake.confirmed) != 1 {
+		t.Fatalf("the store was asked %d times, want one", len(fake.confirmed))
+	}
+	left := time.Until(fake.confirmed[0].deadline)
+	if left <= 0 {
+		t.Errorf("the write had %s left, want a deadline of its own", left)
 	}
 }
 
@@ -911,6 +995,7 @@ type fakeStore struct {
 	expired    chan string
 	confirmed  []confirmation
 	confirmErr error
+	writes     []time.Time
 }
 
 func newFakeStore(queue ...store.ClaimedDelivery) *fakeStore {
@@ -952,6 +1037,7 @@ func (f *fakeStore) Record(ctx context.Context, eventID, token string, state sto
 	if fail {
 		f.failRecord--
 	}
+	f.writes = append(f.writes, time.Now())
 	f.mu.Unlock()
 	if fail {
 		return false, errStore
@@ -999,9 +1085,10 @@ func (f *fakeStore) Confirm(ctx context.Context, eventID, token string, delivere
 	if f.confirmErr != nil {
 		return false, f.confirmErr
 	}
+	deadline, _ := ctx.Deadline()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.confirmed = append(f.confirmed, confirmation{eventID: eventID, token: token, at: deliveredAt})
+	f.confirmed = append(f.confirmed, confirmation{eventID: eventID, token: token, at: deliveredAt, deadline: deadline})
 	return true, nil
 }
 
@@ -1029,9 +1116,10 @@ func TestAConfirmationThatCannotBeWrittenIsAFailure(t *testing.T) {
 
 // confirmation is one confirmation the fake store was asked to record.
 type confirmation struct {
-	eventID string
-	token   string
-	at      time.Time
+	eventID  string
+	token    string
+	at       time.Time
+	deadline time.Time
 }
 
 // give adds a row to the queue, so a test can hand work to a worker that
@@ -1046,6 +1134,13 @@ func (f *fakeStore) claimCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.claims
+}
+
+// writeTimes are the moments the store was asked to write an outcome.
+func (f *fakeStore) writeTimes() []time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.writes)
 }
 
 func (f *fakeStore) claimedLimit() int {

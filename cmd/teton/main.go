@@ -43,19 +43,31 @@ func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	db, err := store.Connect(ctx, cfg.DatabaseURL)
+	// Two pools over the same database, one per path. The ingest path
+	// answers inside a deadline, so it must not wait behind the delivery
+	// path's claims for a connection.
+	ingestDB, err := store.Connect(ctx, cfg.DatabaseURL, cfg.IngestPoolSize)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer ingestDB.Close()
 
-	if err := store.Migrate(ctx, db); err != nil {
+	deliveryDB, err := store.Connect(ctx, cfg.DatabaseURL, cfg.DeliveryPoolSize)
+	if err != nil {
+		return err
+	}
+	defer deliveryDB.Close()
+
+	// The migration runs before any path touches the tables.
+	if err := store.Migrate(ctx, ingestDB); err != nil {
 		return err
 	}
 
-	repository := store.New(db)
-	devices := deviceregistry.New(repository, logger)
-	events := ingestion.New(repository, logger)
+	ingestStore := store.New(ingestDB)
+	deliveryStore := store.New(deliveryDB)
+
+	devices := deviceregistry.New(ingestStore, logger)
+	events := ingestion.New(ingestStore, logger)
 	// The provider calls back on the base the operator gave us, and the
 	// path of the endpoint is the surface's own.
 	callbackURL := cfg.CallbackURL + httpapi.ConfirmPath
@@ -64,7 +76,7 @@ func run(logger *slog.Logger) error {
 		Timeout:     gateway.Timeout,
 		CallbackURL: callbackURL,
 	})
-	deliveries := delivery.New(repository, client, cfg.DeliveryWorkers, cfg.DeliveryBatch, logger)
+	deliveries := delivery.New(deliveryStore, client, cfg.DeliveryWorkers, cfg.DeliveryBatch, logger)
 
 	// The rows a crash left open are read before the workers claim, so a
 	// row a live worker holds is never taken for one. They are resolved
@@ -111,8 +123,11 @@ func run(logger *slog.Logger) error {
 	}
 	// The callback URL is named here because the provider has to reach it:
 	// a base that points somewhere else loses every confirmation, and
-	// nothing else says so.
-	logger.Info("listening", "addr", cfg.ListenAddr, "callback", callbackURL)
+	// nothing else says so. The pool sizes are named here because an
+	// operator who has to lower them sees the demand at startup rather
+	// than a connection error under load.
+	logger.Info("listening", "addr", cfg.ListenAddr, "callback", callbackURL,
+		"ingest_pool", cfg.IngestPoolSize, "delivery_pool", cfg.DeliveryPoolSize)
 
 	failed := serve(ctx, server, listener)
 

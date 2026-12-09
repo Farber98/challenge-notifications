@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,7 +18,7 @@ func TestConnectFailsFastOnABadDSN(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
 	_, err := store.Connect(t.Context(),
-		"postgres://teton:teton@localhost/teton?sslmode=nonsense")
+		"postgres://teton:teton@localhost/teton?sslmode=nonsense", 32)
 	if err == nil {
 		t.Fatal("Connect accepted a DSN that cannot be parsed")
 	}
@@ -36,7 +37,7 @@ func TestConnectStopsWhenTheContextIsCancelled(t *testing.T) {
 	// The context is already cancelled, so the pool never dials: the
 	// address is one nothing listens on.
 	_, err := store.Connect(ctx,
-		"postgres://teton:teton@127.0.0.1:1/teton?sslmode=disable")
+		"postgres://teton:teton@127.0.0.1:1/teton?sslmode=disable", 32)
 	if err != context.Canceled {
 		t.Errorf("err = %v, want context.Canceled", err)
 	}
@@ -70,11 +71,25 @@ func TestConnectRetriesWhileTheDatabaseIsDown(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 	defer cancel()
 
-	_, err = store.Connect(ctx, "postgres://teton:teton@"+listener.Addr().String()+"/teton?sslmode=disable")
+	_, err = store.Connect(ctx, "postgres://teton:teton@"+listener.Addr().String()+"/teton?sslmode=disable", 32)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("err = %v, want the wait to end with the deadline", err)
 	}
 	if got := attempts.Load(); got < 2 {
 		t.Errorf("the pool tried %d times, want it to keep retrying", got)
+	}
+}
+
+// A pool size below one is refused: sql.DB reads zero as no limit at all,
+// and an unbounded pool is no bound.
+func TestConnectRefusesAPoolSizeBelowOne(t *testing.T) {
+	t.Parallel()
+	_, err := store.Connect(t.Context(),
+		"postgres://teton:teton@localhost/teton?sslmode=disable", 0)
+	if err == nil {
+		t.Fatal("Connect accepted a pool size of zero")
+	}
+	if !strings.Contains(err.Error(), "pool size") {
+		t.Errorf("err = %v, want the error to name the pool size", err)
 	}
 }
