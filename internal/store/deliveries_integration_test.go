@@ -610,6 +610,75 @@ func TestAConfirmationMovesTheRowsClock(t *testing.T) {
 	}
 }
 
+// A confirmation for a pair we pushed that is waiting for its next attempt
+// ends the row, and the pair is not claimed again: the provider took that
+// push.
+func TestAConfirmationEndsARowWaitingForItsNextAttempt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := testdb.New(t)
+	repository := store.New(db)
+
+	mustRegister(t, repository, "user_1", "tok_a")
+	accept(t, repository, event("evt_1", "user_1"))
+	if _, err := repository.Claim(ctx, 10); err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+	setState(t, db, "evt_1", "tok_a", string(store.DeliveryPending))
+
+	wrote, err := repository.Confirm(ctx, "evt_1", "tok_a", time.Now())
+	if err != nil {
+		t.Fatalf("Confirm: %v", err)
+	}
+	if !wrote {
+		t.Fatal("Confirm wrote nothing, want the confirmation written")
+	}
+
+	row := readDelivery(t, db, "evt_1", "tok_a")
+	if row.state != string(store.DeliveryDelivered) {
+		t.Errorf("state = %q, want %q", row.state, store.DeliveryDelivered)
+	}
+
+	claimed, err := repository.Claim(ctx, 10)
+	if err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+	if len(claimed) != 0 {
+		t.Fatalf("claimed = %d rows, want none: the pair is delivered", len(claimed))
+	}
+}
+
+// The outcome write of a timed-out attempt does not un-deliver a pair the
+// provider confirmed.
+func TestTheOutcomeWriteLeavesAConfirmedPairDelivered(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := testdb.New(t)
+	repository := store.New(db)
+
+	mustRegister(t, repository, "user_1", "tok_a")
+	accept(t, repository, event("evt_1", "user_1"))
+	if _, err := repository.Claim(ctx, 10); err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+	if _, err := repository.Confirm(ctx, "evt_1", "tok_a", time.Now()); err != nil {
+		t.Fatalf("Confirm: %v", err)
+	}
+
+	wrote, err := repository.Record(ctx, "evt_1", "tok_a", store.DeliveryPending, time.Now(), 0)
+	if err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	if !wrote {
+		t.Fatal("Record wrote nothing, want the outcome written")
+	}
+
+	row := readDelivery(t, db, "evt_1", "tok_a")
+	if row.state != string(store.DeliveryDelivered) {
+		t.Errorf("state = %q, want %q", row.state, store.DeliveryDelivered)
+	}
+}
+
 // The claim is what counts the attempt, so a row left sending is not back at
 // zero.
 func TestTheAttemptCountIsChargedByTheClaim(t *testing.T) {

@@ -160,11 +160,16 @@ func (s *Store) ListSending(ctx context.Context) ([]SendingDelivery, error) {
 
 // Record writes the outcome of one attempt. It reports whether it wrote a
 // row: a row that already moved on is not written again.
+//
+// A confirmed pair stays delivered: the provider's confirmation ends the row,
+// and a timeout's outcome write arrives after it.
 func (s *Store) Record(ctx context.Context, eventID, token string, state DeliveryState, nextAttemptAt time.Time, lastStatus int) (bool, error) {
 	// The guard is what makes a late write harmless: only a row that is
 	// still sending takes the outcome.
 	const query = `
-	UPDATE deliveries SET state = $3, next_attempt_at = $4, last_status = $5, updated_at = now()
+	UPDATE deliveries
+	SET state = CASE WHEN delivered_at IS NOT NULL THEN 'delivered' ELSE $3 END,
+	    next_attempt_at = $4, last_status = $5, updated_at = now()
 	WHERE event_id = $1 AND token = $2 AND state = 'sending';`
 
 	res, err := s.db.ExecContext(ctx, query, eventID, token, state, nextAttemptAt, lastStatus)
@@ -180,13 +185,21 @@ func (s *Store) Record(ctx context.Context, eventID, token string, state Deliver
 
 // Confirm records the gateway's delivery confirmation for one pair. It
 // reports whether it wrote a row: the first confirmation wins.
+//
+// The confirmation ends a row that is waiting for its next attempt: the
+// provider took that push, so the pair is not pushed again.
 func (s *Store) Confirm(ctx context.Context, eventID, token string, deliveredAt time.Time) (bool, error) {
-	// A confirmation belongs to a row that reached the provider: the row is
-	// sending until its outcome lands, and delivered once it has.
+	// A confirmation belongs to a pair we pushed: the attempt count says so,
+	// and the state cannot, because a row waiting for its next attempt may be
+	// one the provider took and never answered for.
 	const query = `
-	UPDATE deliveries SET delivered_at = $3, updated_at = now()
+	UPDATE deliveries
+	SET delivered_at = $3,
+	    state = CASE WHEN state = 'pending' THEN 'delivered' ELSE state END,
+	    updated_at = now()
 	WHERE event_id = $1 AND token = $2
-	  AND state IN ('sending','delivered') AND delivered_at IS NULL;`
+	  AND (state IN ('sending','delivered') OR (state = 'pending' AND attempts > 0))
+	  AND delivered_at IS NULL;`
 
 	res, err := s.db.ExecContext(ctx, query, eventID, token, deliveredAt)
 	if err != nil {
