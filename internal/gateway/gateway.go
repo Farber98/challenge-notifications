@@ -19,9 +19,13 @@ import (
 )
 
 // Timeout is how long a push may take before we give up on it. It is under
-// the thirty seconds the gateway holds a dropped request, so a drop is ours
-// to retry rather than the gateway's to finish.
+// the provider's window, so a drop is ours to retry rather than the
+// provider's to finish.
 const Timeout = 10 * time.Second
+
+// Window is how long the provider answers a push: it answers every push
+// inside this window or drops it. A push it took is confirmed inside it.
+const Window = 30 * time.Second
 
 // idleConnections is the idle pool kept per host, sized for the default
 // in-flight count. It is a floor for reuse, not a ceiling on concurrency.

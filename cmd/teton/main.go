@@ -94,7 +94,7 @@ func run(logger *slog.Logger) error {
 	var workers sync.WaitGroup
 	workers.Go(func() { deliveries.Run(workerCtx) })
 	workers.Go(func() {
-		err := deliveries.Recover(workerCtx, open, gateway.Timeout)
+		err := deliveries.Recover(workerCtx, open, gateway.Window)
 		// The recovery stops when the service is asked to stop, and the rows
 		// it holds wait for the next start. That is not a failure.
 		if err != nil && !errors.Is(err, context.Canceled) {

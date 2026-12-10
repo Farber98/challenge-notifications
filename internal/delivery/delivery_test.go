@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -188,11 +189,18 @@ func TestAServiceUnavailableIsRetriedLikeAServerError(t *testing.T) {
 	}
 }
 
-// A push that got no answer is retried, not delivered.
-func TestAPushThatGotNoAnswerIsRetried(t *testing.T) {
+// A push that got no answer leaves the row pending with the status at 0, and
+// is not tried again until the provider's window has closed.
+func TestAPushThatGotNoAnswerIsNotTriedAgainUntilTheProvidersWindow(t *testing.T) {
 	t.Parallel()
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
-	gw := &fakeGateway{answers: []answer{{err: context.DeadlineExceeded}}}
+	// The error a real client returns: the deadline wrapped in the client's
+	// own error, so a bare comparison would not recognise it.
+	gw := &fakeGateway{answers: []answer{{err: &url.Error{
+		Op:  "Post",
+		URL: "http://gateway/push",
+		Err: context.DeadlineExceeded,
+	}}}}
 
 	service := delivery.New(st, gw, 1, 16, quietLogger())
 	started := time.Now()
@@ -204,7 +212,27 @@ func TestAPushThatGotNoAnswerIsRetried(t *testing.T) {
 	if got.status != 0 {
 		t.Errorf("last status = %d, want 0: no response arrived", got.status)
 	}
-	if waited := got.at.Sub(started); waited < 200*time.Millisecond {
+	if waited := got.at.Sub(started); waited < gateway.Window {
+		t.Errorf("the next attempt is %s away, want the provider's window of %s", waited, gateway.Window)
+	}
+}
+
+// A push whose transport failed leaves the row pending and is retried with
+// the backoff: the provider never saw it.
+func TestAPushWhoseTransportFailedIsRetriedWithTheBackoff(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore(claimed("evt_1", "tok_a", 1))
+	gw := &fakeGateway{answers: []answer{{err: errors.New("the connection was refused")}}}
+
+	service := delivery.New(st, gw, 1, 16, quietLogger())
+	started := time.Now()
+	got := dispatch(t, service, st)
+
+	if got.state != store.DeliveryPending {
+		t.Errorf("state = %q, want %q", got.state, store.DeliveryPending)
+	}
+	waited := got.at.Sub(started)
+	if waited < 200*time.Millisecond || waited > gateway.Window {
 		t.Errorf("the next attempt is %s away, want the backoff", waited)
 	}
 }

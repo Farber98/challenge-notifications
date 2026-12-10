@@ -7,6 +7,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -188,6 +189,8 @@ func (s *Service) dispatch(ctx context.Context, w store.ClaimedDelivery) {
 	pushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gateway.Timeout)
 	defer cancel()
 
+	// The provider's window runs from the push, so the clock starts here.
+	started := time.Now()
 	res, err := s.gateway.Push(pushCtx, gateway.Push{
 		DeviceToken: w.Token,
 		Platform:    w.Platform,
@@ -208,18 +211,22 @@ func (s *Service) dispatch(ctx context.Context, w store.ClaimedDelivery) {
 		s.expire(outcome, w)
 		return
 	}
-	state, at := s.classify(w, res, err)
+	state, at := s.classify(w, res, err, started)
 	s.record(outcome, w.EventID, w.Token, state, at, res.Status)
 }
 
 // classify turns one gateway answer into the row's next state and the time it
 // may be claimed again.
-func (s *Service) classify(w store.ClaimedDelivery, res gateway.Result, err error) (store.DeliveryState, time.Time) {
+func (s *Service) classify(w store.ClaimedDelivery, res gateway.Result, err error, started time.Time) (store.DeliveryState, time.Time) {
 	switch {
 	case err != nil:
-		// No answer arrived: the gateway may or may not have taken it, so
-		// it is a retry.
-		return s.retry(w, res.Status)
+		// A timeout means the provider may have taken the push, so the pair
+		// waits out the provider's window before it is tried again.
+		if errors.Is(err, context.DeadlineExceeded) {
+			return s.retry(w, res.Status, started.Add(gateway.Window))
+		}
+		// A transport error that never reached the provider is transient.
+		return s.retry(w, res.Status, time.Now().Add(backoff(w.Attempts)))
 	case res.Status == http.StatusAccepted:
 		return store.DeliveryDelivered, time.Now()
 	case res.Status == http.StatusTooManyRequests:
@@ -240,20 +247,20 @@ func (s *Service) classify(w store.ClaimedDelivery, res gateway.Result, err erro
 	default:
 		// A 5xx, or a status no requirement names, is a retry, and the
 		// budget bounds it.
-		return s.retry(w, res.Status)
+		return s.retry(w, res.Status, time.Now().Add(backoff(w.Attempts)))
 	}
 }
 
-// retry schedules the next attempt, or fails the delivery when the budget is
-// spent.
-func (s *Service) retry(w store.ClaimedDelivery, status int) (store.DeliveryState, time.Time) {
+// retry schedules the next attempt for a given time, or fails the delivery
+// when the budget is spent.
+func (s *Service) retry(w store.ClaimedDelivery, status int, at time.Time) (store.DeliveryState, time.Time) {
 	if w.Attempts >= retryBudget {
 		// The notification is lost: nothing picks a failed row up again.
 		s.log.Error("a delivery ran out of attempts",
 			"event_id", w.EventID, "token", w.Token, "status", status)
 		return store.DeliveryFailed, time.Now()
 	}
-	return store.DeliveryPending, time.Now().Add(backoff(w.Attempts))
+	return store.DeliveryPending, at
 }
 
 // record writes the outcome of one delivery, and retries until it is written
