@@ -21,6 +21,10 @@ import (
 // maxBodyBytes caps a request body at 1 MiB.
 const maxBodyBytes = 1 << 20
 
+// dbTimeout bounds a read of the durable state, so a database that stalls
+// cannot hold the request open. It is the bound the ingest path uses.
+const dbTimeout = 2 * time.Second
+
 // Devices registers and removes device tokens.
 type Devices interface {
 	Register(ctx context.Context, userID, token, platform string) (store.Device, error)
@@ -37,17 +41,23 @@ type Confirmations interface {
 	Confirm(ctx context.Context, c delivery.Confirmation) (bool, error)
 }
 
+// Traces answers what happened to one event.
+type Traces interface {
+	Trace(ctx context.Context, eventID string) (store.EventTrace, error)
+}
+
 // Server is the HTTP surface.
 type Server struct {
 	devices       Devices
 	events        Events
 	confirmations Confirmations
+	traces        Traces
 	log           *slog.Logger
 }
 
 // New builds the server.
-func New(devices Devices, events Events, confirmations Confirmations, log *slog.Logger) *Server {
-	return &Server{devices: devices, events: events, confirmations: confirmations, log: log}
+func New(devices Devices, events Events, confirmations Confirmations, traces Traces, log *slog.Logger) *Server {
+	return &Server{devices: devices, events: events, confirmations: confirmations, traces: traces, log: log}
 }
 
 // Handler returns the router with the routes and the middleware attached.
@@ -57,6 +67,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /devices", s.registerDevice)
 	mux.HandleFunc("DELETE /devices/{token}", s.removeDevice)
 	mux.HandleFunc("POST "+ConfirmPath, s.confirmDelivery)
+	mux.HandleFunc("GET /events/{event_id}", s.traceEvent)
 	// The log sits outside the recoverer, so a panicking request still gets a
 	// line, and the status it shows is the 500 the recoverer answered.
 	return s.accessLog(s.recoverer(mux))

@@ -106,9 +106,11 @@ func run(logger *slog.Logger) error {
 		workers.Wait()
 	}()
 
+	// The trace reads on the ingest pool: it is the pool with the headroom,
+	// and the one a notify waits for.
 	server := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           httpapi.New(devices, events, deliveries, logger).Handler(),
+		Handler:           httpapi.New(devices, events, deliveries, ingestStore, logger).Handler(),
 		ReadTimeout:       15 * time.Second,
 		ReadHeaderTimeout: 5 * time.Second,
 		WriteTimeout:      15 * time.Second,

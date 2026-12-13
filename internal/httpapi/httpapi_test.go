@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Farber98/challenge-notifications/internal/delivery"
 	"github.com/Farber98/challenge-notifications/internal/deviceregistry"
@@ -66,10 +67,29 @@ func (f *fakeConfirmations) Confirm(ctx context.Context, c delivery.Confirmation
 	return true, nil
 }
 
+// fakeTraces answers with a fixed trace, or fails when it is told to.
+type fakeTraces struct {
+	trace       store.EventTrace
+	err         error
+	eventID     string
+	deadline    time.Time
+	hasDeadline bool
+}
+
+func (f *fakeTraces) Trace(ctx context.Context, eventID string) (store.EventTrace, error) {
+	f.eventID = eventID
+	f.deadline, f.hasDeadline = ctx.Deadline()
+	if f.err != nil {
+		return store.EventTrace{}, f.err
+	}
+	return f.trace, nil
+}
+
 // newServer builds the surface over the given stores, with a fake for the
-// confirmations.
+// confirmations and the traces.
 func newServer(devices *fakeStore, events *fakeIngestion, log *slog.Logger) *httpapi.Server {
-	return httpapi.New(deviceregistry.New(devices, log), ingestion.New(events, log), &fakeConfirmations{}, log)
+	return httpapi.New(deviceregistry.New(devices, log), ingestion.New(events, log),
+		&fakeConfirmations{}, &fakeTraces{}, log)
 }
 
 // A panicking handler answers 500, and the request still reaches the log.
@@ -128,6 +148,7 @@ func TestAConfirmationThatFailsAnswers202AndLogsTheFailure(t *testing.T) {
 		deviceregistry.New(&fakeStore{}, logger),
 		ingestion.New(&fakeIngestion{}, logger),
 		&fakeConfirmations{err: errors.New("the database is down")},
+		&fakeTraces{},
 		logger)
 
 	recorder := httptest.NewRecorder()

@@ -46,6 +46,19 @@ type ClaimedDelivery struct {
 	Platform string
 }
 
+// DeliveryTrace is a delivery row as the trace of its event reads it.
+//
+// The status and the moment are pointers, so a pair that was never pushed
+// reads as no status, and a push that got no answer reads as the status 0.
+type DeliveryTrace struct {
+	Token       string
+	State       DeliveryState
+	Attempts    int
+	LastStatus  *int
+	DeliveredAt *time.Time
+	UpdatedAt   time.Time
+}
+
 // insertDeliveries writes one delivery row per device the recipient had in
 // service, and reports how many. The pair is the primary key, so a second
 // row for one event and one device cannot be written.
