@@ -189,51 +189,61 @@ func TestAServiceUnavailableIsRetriedLikeAServerError(t *testing.T) {
 	}
 }
 
-// A push that got no answer leaves the row pending with the status at 0, and
-// is not tried again until the provider's window has closed.
+// A push we got no answer for leaves the row pending with the status at 0,
+// and is not tried again until the provider's window has closed: the client
+// giving up and the connection breaking look the same from here.
 func TestAPushThatGotNoAnswerIsNotTriedAgainUntilTheProvidersWindow(t *testing.T) {
 	t.Parallel()
-	st := newFakeStore(claimed("evt_1", "tok_a", 1))
-	// The error a real client returns: the deadline wrapped in the client's
-	// own error, so a bare comparison would not recognise it.
-	gw := &fakeGateway{answers: []answer{{err: &url.Error{
-		Op:  "Post",
-		URL: "http://gateway/push",
-		Err: context.DeadlineExceeded,
-	}}}}
-
-	service := delivery.New(st, gw, 1, 16, quietLogger())
-	started := time.Now()
-	got := dispatch(t, service, st)
-
-	if got.state != store.DeliveryPending {
-		t.Errorf("state = %q, want %q", got.state, store.DeliveryPending)
+	cases := []struct {
+		name string
+		err  error
+	}{
+		// The error a real client returns: the deadline wrapped in the
+		// client's own error.
+		{"the client gave up", &url.Error{
+			Op:  "Post",
+			URL: "http://gateway/push",
+			Err: context.DeadlineExceeded,
+		}},
+		{"the connection broke", errors.New("the connection was refused")},
 	}
-	if got.status != 0 {
-		t.Errorf("last status = %d, want 0: no response arrived", got.status)
-	}
-	if waited := got.at.Sub(started); waited < gateway.Window {
-		t.Errorf("the next attempt is %s away, want the provider's window of %s", waited, gateway.Window)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			st := newFakeStore(claimed("evt_1", "tok_a", 1))
+			gw := &fakeGateway{answers: []answer{{err: c.err}}}
+
+			service := delivery.New(st, gw, 1, 16, quietLogger())
+			started := time.Now()
+			got := dispatch(t, service, st)
+
+			if got.state != store.DeliveryPending {
+				t.Errorf("state = %q, want %q", got.state, store.DeliveryPending)
+			}
+			if got.status != 0 {
+				t.Errorf("last status = %d, want 0: no response arrived", got.status)
+			}
+			if waited := got.at.Sub(started); waited < gateway.Window {
+				t.Errorf("the next attempt is %s away, want the provider's window of %s",
+					waited, gateway.Window)
+			}
+		})
 	}
 }
 
-// A push whose transport failed leaves the row pending and is retried with
-// the backoff: the provider never saw it.
-func TestAPushWhoseTransportFailedIsRetriedWithTheBackoff(t *testing.T) {
+// The window runs from the push, so a push that took a second is not tried
+// again until the window has closed from the push's start.
+func TestTheWindowRunsFromThePushAndNotFromTheMomentWeGaveUp(t *testing.T) {
 	t.Parallel()
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
-	gw := &fakeGateway{answers: []answer{{err: errors.New("the connection was refused")}}}
+	gw := &fakeGateway{answers: []answer{{err: errors.New("the connection broke"), delay: time.Second}}}
 
 	service := delivery.New(st, gw, 1, 16, quietLogger())
 	started := time.Now()
 	got := dispatch(t, service, st)
 
-	if got.state != store.DeliveryPending {
-		t.Errorf("state = %q, want %q", got.state, store.DeliveryPending)
-	}
-	waited := got.at.Sub(started)
-	if waited < 200*time.Millisecond || waited > gateway.Window {
-		t.Errorf("the next attempt is %s away, want the backoff", waited)
+	if waited := got.at.Sub(started); waited > gateway.Window+500*time.Millisecond {
+		t.Errorf("the next attempt is %s away, want the window from the push's start", waited)
 	}
 }
 

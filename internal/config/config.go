@@ -44,12 +44,17 @@ func Load() (Config, error) {
 		CallbackURL: cmp.Or(os.Getenv("CALLBACK_URL"), defaultCallbackBase(listenAddr)),
 	}
 
+	// The worker count is how many pushes run at once, and the batch is how
+	// many rows one claim takes. The worker count is the in-flight ceiling,
+	// and the batch is the claim's size.
 	workers, err := positiveInt("DELIVERY_WORKERS", cmp.Or(os.Getenv("DELIVERY_WORKERS"), "128"))
 	if err != nil {
 		return Config{}, err
 	}
 	cfg.DeliveryWorkers = workers
 
+	// The batch is the claim's size, and it is not a free setting: a bigger
+	// batch delivers more pairs twice.
 	batch, err := positiveInt("DELIVERY_BATCH", cmp.Or(os.Getenv("DELIVERY_BATCH"), "16"))
 	if err != nil {
 		return Config{}, err

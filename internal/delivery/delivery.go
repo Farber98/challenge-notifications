@@ -7,7 +7,6 @@ package delivery
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -220,13 +219,10 @@ func (s *Service) dispatch(ctx context.Context, w store.ClaimedDelivery) {
 func (s *Service) classify(w store.ClaimedDelivery, res gateway.Result, err error, started time.Time) (store.DeliveryState, time.Time) {
 	switch {
 	case err != nil:
-		// A timeout means the provider may have taken the push, so the pair
-		// waits out the provider's window before it is tried again.
-		if errors.Is(err, context.DeadlineExceeded) {
-			return s.retry(w, res.Status, started.Add(gateway.Window))
-		}
-		// A transport error that never reached the provider is transient.
-		return s.retry(w, res.Status, time.Now().Add(backoff(w.Attempts)))
+		// No answer means the provider may have taken the push, so the pair
+		// waits out the provider's window. A broken connection is not a push
+		// that never left: reading it as one delivers the pair twice.
+		return s.retry(w, res.Status, started.Add(gateway.Window))
 	case res.Status == http.StatusAccepted:
 		return store.DeliveryDelivered, time.Now()
 	case res.Status == http.StatusTooManyRequests:
