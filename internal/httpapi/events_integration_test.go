@@ -107,6 +107,35 @@ func TestTheTraceEntryCarriesTheTokenTheStateTheAttemptsTheStatusAndTheTimestamp
 	}
 }
 
+// The answer carries the moment the phone rang: the callback recorded it, and
+// the trace reads it back.
+func TestTheTraceCarriesTheMomentThePhoneRang(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
+	repository := store.New(db)
+	server := newServerOver(repository)
+
+	mustRegister(t, repository, "user_1", "tok_a")
+	postEvent(server, eventBody("evt_1", "user_1", firstTitle))
+
+	// The pair was pushed, and the callback landed on it.
+	deliver(t, db, "evt_1", "tok_a")
+	postConfirmation(server, confirmationBody("evt_1", "tok_a", 1770000000.5, "delivered"))
+
+	answer := decodeTrace(t, getTrace(server, "evt_1"))
+	if len(answer.Deliveries) != 1 {
+		t.Fatalf("deliveries = %d, want the one device of user_1", len(answer.Deliveries))
+	}
+	got := answer.Deliveries[0].DeliveredAt
+	if got == nil {
+		t.Fatal("delivered_at is null, want the moment the phone rang")
+	}
+	want := time.Unix(1770000000, 500000000)
+	if !got.Equal(want) {
+		t.Errorf("delivered_at = %v, want %v", got, want)
+	}
+}
+
 // A pair that was never pushed answers a null status, and a pair whose push
 // got no answer answers 0: they are different histories.
 func TestTheTraceTellsAPairNeverPushedFromAPairThatGotNoAnswer(t *testing.T) {
