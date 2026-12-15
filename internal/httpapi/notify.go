@@ -44,13 +44,15 @@ func (s *Server) acceptEvent(w http.ResponseWriter, r *http.Request) {
 		Priority:        request.Priority,
 		OccurredAt:      request.OccurredAt,
 	}
+	nameEvent(r.Context(), request.EventID)
 	if err := s.events.Accept(r.Context(), event); err != nil {
 		if errors.Is(err, ingestion.ErrInvalidRequest) {
 			writeError(w, http.StatusBadRequest, "invalid_request",
 				"event_id and recipient_user_id are required")
 			return
 		}
-		s.log.ErrorContext(r.Context(), "accepting an event", "error", err)
+		s.log.ErrorContext(r.Context(), "accepting an event", "error", err,
+			"event_id", request.EventID)
 		writeError(w, http.StatusInternalServerError, "internal_error",
 			"could not accept the event")
 		return

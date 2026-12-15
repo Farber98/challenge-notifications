@@ -522,6 +522,24 @@ func TestARecordThatFailsTwiceIsWrittenOnTheThirdTry(t *testing.T) {
 	}
 }
 
+// A failed outcome write names the event and the device: the write holds the
+// row, and the row is the only record of what the failure cost.
+func TestAFailedOutcomeWriteNamesThePair(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore(claimed("evt_1", "tok_a", 1))
+	st.failRecord = 1
+	gw := &fakeGateway{answers: []answer{{status: http.StatusAccepted}}}
+	logs := &logCapture{}
+
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, slog.New(slog.NewJSONHandler(logs, nil)))
+	dispatch(t, service, st)
+
+	line := waitForLog(t, logs, "recording a delivery outcome")
+	if !strings.Contains(line, `"event_id":"evt_1"`) || !strings.Contains(line, `"token":"tok_a"`) {
+		t.Errorf("the log = %s, want the event and the device named", line)
+	}
+}
+
 // The write waits between attempts, and waits longer each time: the store is
 // asked less often the longer it is down.
 func TestTheOutcomeWriteWaitsBetweenItsAttempts(t *testing.T) {
@@ -568,6 +586,26 @@ func TestAnExpiryThatFailsOnceIsRetried(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("the device was not expired")
+	}
+}
+
+// A failed expiry names the event and the device: the token stays in service
+// until the write lands, and the pair it is about has to be findable.
+func TestAFailedExpiryNamesThePair(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore(claimed("evt_1", "tok_a", 1))
+	st.failExpire = 1
+	gw := &fakeGateway{answers: []answer{{status: http.StatusGone}}}
+	logs := &logCapture{}
+
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, slog.New(slog.NewJSONHandler(logs, nil)))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go service.Run(ctx)
+
+	line := waitForLog(t, logs, "expiring a device")
+	if !strings.Contains(line, `"event_id":"evt_1"`) || !strings.Contains(line, `"token":"tok_a"`) {
+		t.Errorf("the log = %s, want the event and the device named", line)
 	}
 }
 
@@ -1664,16 +1702,18 @@ func (c *logCapture) String() string {
 	return c.buf.String()
 }
 
-// waitForLog waits for the capture to hold a phrase.
+// waitForLog waits for the capture to hold a phrase, and returns the line
+// that holds it.
 func waitForLog(t *testing.T, logs *logCapture, phrase string) string {
 	t.Helper()
 	for range 200 {
-		if line := logs.String(); strings.Contains(line, phrase) {
-			return line
+		for line := range strings.SplitSeq(logs.String(), "\n") {
+			if strings.Contains(line, phrase) {
+				return line
+			}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	line := logs.String()
-	t.Fatalf("the log never held %q: %s", phrase, line)
-	return line
+	t.Fatalf("the log never held %q: %s", phrase, logs.String())
+	return ""
 }

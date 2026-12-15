@@ -3,7 +3,9 @@
 package httpapi_test
 
 import (
+	"bytes"
 	"database/sql"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -38,6 +40,37 @@ func TestACallbackForADeliveredPairRecordsDeliveredAt(t *testing.T) {
 	want := time.Unix(1770000000, 500000000)
 	if !at.Equal(want) {
 		t.Errorf("delivered_at = %v, want %v", at, want)
+	}
+}
+
+// The lines of a delivered pair name its event and its token: the access
+// line names the event, and the confirmation names the pair.
+func TestTheLinesOfADeliveredPairNameItsEventAndItsToken(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
+	repository := store.New(db)
+	var lines bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&lines, nil))
+	server := newServerOverWithLogger(repository, logger)
+
+	mustRegister(t, repository, "user_1", "tok_a")
+	postEvent(server, eventBody("evt_1", "user_1", firstTitle))
+	deliver(t, db, "evt_1", "tok_a")
+	// Only the callback's lines are read, so the access line of the notify
+	// cannot pass for the one of the callback.
+	lines.Reset()
+
+	if code := postConfirmation(server, confirmationBody("evt_1", "tok_a", 1770000000.5, "delivered")).Code; code != http.StatusAccepted {
+		t.Fatalf("status = %d, want %d", code, http.StatusAccepted)
+	}
+
+	access := logLine(t, lines.String(), "request")
+	if !strings.Contains(access, `"event_id":"evt_1"`) {
+		t.Errorf("the access line does not name the event:\n%s", access)
+	}
+	confirmation := logLine(t, lines.String(), "delivery confirmation")
+	if !strings.Contains(confirmation, `"event_id":"evt_1"`) || !strings.Contains(confirmation, `"token":"tok_a"`) {
+		t.Errorf("the confirmation does not name the pair:\n%s", confirmation)
 	}
 }
 

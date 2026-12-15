@@ -103,7 +103,7 @@ func TestNotifyRefusesABodyOverTheCap(t *testing.T) {
 }
 
 // A store failure is the server's problem, not the caller's: 500, and the
-// error is in the log. The event is not accepted.
+// error is in the log, naming the event. The event is not accepted.
 func TestNotifyAnswersInternalErrorWhenTheStoreFails(t *testing.T) {
 	t.Parallel()
 	var lines bytes.Buffer
@@ -119,6 +119,11 @@ func TestNotifyAnswersInternalErrorWhenTheStoreFails(t *testing.T) {
 	}
 	if !strings.Contains(lines.String(), "the database is down") {
 		t.Errorf("the failure is not in the log:\n%s", lines.String())
+	}
+	// The event is named: an event the service lost has to be findable.
+	failure := logLine(t, lines.String(), "accepting an event")
+	if !strings.Contains(failure, `"event_id":"evt_1"`) {
+		t.Errorf("the failure does not name the event:\n%s", failure)
 	}
 }
 

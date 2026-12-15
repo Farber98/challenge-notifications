@@ -48,9 +48,11 @@ func (s *Server) confirmDelivery(w http.ResponseWriter, r *http.Request) {
 		DeliveredAt: time.Unix(seconds, int64((request.DeliveredAt-float64(seconds))*1e9)),
 		Status:      request.Status,
 	}
+	nameEvent(r.Context(), request.EventID)
 	if _, err := s.confirmations.Confirm(r.Context(), confirmation); err != nil {
 		// The confirmation is lost, and the log says why.
-		s.log.ErrorContext(r.Context(), "recording a delivery confirmation", "error", err)
+		s.log.ErrorContext(r.Context(), "recording a delivery confirmation", "error", err,
+			"event_id", confirmation.EventID, "token", confirmation.Token)
 	}
 
 	w.WriteHeader(http.StatusAccepted)

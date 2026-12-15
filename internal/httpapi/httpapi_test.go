@@ -236,7 +236,7 @@ func TestAPanickingHandlerAnswers500(t *testing.T) {
 }
 
 // The request log names the route pattern, not the path: the path carries
-// the device token.
+// the device token. A request that named no event carries no event id.
 func TestRequestLogNamesTheRoute(t *testing.T) {
 	t.Parallel()
 	var lines bytes.Buffer
@@ -255,6 +255,68 @@ func TestRequestLogNamesTheRoute(t *testing.T) {
 	}
 	if strings.Contains(request, "tok_a") {
 		t.Errorf("the log carries the token:\n%s", request)
+	}
+	if strings.Contains(request, "event_id") {
+		t.Errorf("the log carries an event id the request never named:\n%s", request)
+	}
+}
+
+// The access line of a notify names the event the request carried, whether
+// the request was accepted or refused: the upstream asks which event was
+// lost, and the line has to answer.
+func TestTheAccessLineNamesTheEvent(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		events  *fakeIngestion
+		body    string
+		eventID string
+	}{
+		{
+			name:    "the request was accepted",
+			events:  &fakeIngestion{},
+			body:    `{"event_id":"evt_1","recipient_user_id":"user_1"}`,
+			eventID: "evt_1",
+		},
+		{
+			name:    "the request was refused",
+			events:  &fakeIngestion{err: ingestion.ErrInvalidRequest},
+			body:    `{"event_id":"evt_2","recipient_user_id":"user_1"}`,
+			eventID: "evt_2",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var lines bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&lines, nil))
+			server := newServer(&fakeStore{}, tc.events, &fakeMetrics{}, logger)
+
+			server.Handler().ServeHTTP(httptest.NewRecorder(),
+				httptest.NewRequest("POST", "/notify", strings.NewReader(tc.body)))
+
+			request := logLine(t, lines.String(), "request")
+			if !strings.Contains(request, `"event_id":"`+tc.eventID+`"`) {
+				t.Errorf("the access line does not name the event %q:\n%s", tc.eventID, request)
+			}
+		})
+	}
+}
+
+// The panic line names the route that panicked: the line alone has to say
+// which request died.
+func TestThePanicLineNamesTheRoute(t *testing.T) {
+	t.Parallel()
+	var lines bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&lines, nil))
+	server := newServer(&fakeStore{panics: true}, &fakeIngestion{}, &fakeMetrics{}, logger)
+
+	server.Handler().ServeHTTP(httptest.NewRecorder(),
+		httptest.NewRequest("POST", "/devices", strings.NewReader(`{"user_id":"u","token":"t"}`)))
+
+	panicLine := logLine(t, lines.String(), "panic in the handler")
+	if !strings.Contains(panicLine, `"route":"POST /devices"`) {
+		t.Errorf("the panic line does not name the route:\n%s", panicLine)
 	}
 }
 
@@ -289,6 +351,11 @@ func TestAConfirmationThatFailsAnswers202AndLogsTheFailure(t *testing.T) {
 	}
 	if !strings.Contains(lines.String(), `"error":"the database is down"`) {
 		t.Errorf("the log does not name the failure in the error field:\n%s", lines.String())
+	}
+	// The pair is named: the confirmation is lost, and a lost confirmation
+	// that names no pair cannot be found.
+	if !strings.Contains(lines.String(), `"event_id":"evt_1"`) || !strings.Contains(lines.String(), `"token":"tok_a"`) {
+		t.Errorf("the log does not name the pair:\n%s", lines.String())
 	}
 }
 

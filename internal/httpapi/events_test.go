@@ -64,7 +64,7 @@ func TestTheTraceCarriesADeadline(t *testing.T) {
 	}
 }
 
-// A store failure answers 500, and the log names the failure.
+// A store failure answers 500, and the log names the failure and the event.
 func TestATraceThatFailsAnswers500(t *testing.T) {
 	t.Parallel()
 	var lines bytes.Buffer
@@ -88,5 +88,15 @@ func TestATraceThatFailsAnswers500(t *testing.T) {
 	}
 	if !strings.Contains(lines.String(), `"error":"the database is down"`) {
 		t.Errorf("the log does not name the failure in the error field:\n%s", lines.String())
+	}
+	failure := logLine(t, lines.String(), "tracing an event")
+	if !strings.Contains(failure, `"event_id":"evt_1"`) {
+		t.Errorf("the failure does not name the event:\n%s", failure)
+	}
+	// The access line names it too: the question is not only what went
+	// wrong, but which event was asked for.
+	access := logLine(t, lines.String(), "request")
+	if !strings.Contains(access, `"event_id":"evt_1"`) {
+		t.Errorf("the access line does not name the event:\n%s", access)
 	}
 }

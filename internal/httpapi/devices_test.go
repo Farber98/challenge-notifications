@@ -135,7 +135,7 @@ func TestRegisterDevicePassesTheBodyToTheStore(t *testing.T) {
 }
 
 // A store failure is the server's problem, not the caller's: 500, and the
-// error is in the log.
+// error is in the log, naming the device.
 func TestRegisterDeviceAnswersInternalErrorWhenTheStoreFails(t *testing.T) {
 	t.Parallel()
 	var lines bytes.Buffer
@@ -144,13 +144,19 @@ func TestRegisterDeviceAnswersInternalErrorWhenTheStoreFails(t *testing.T) {
 
 	recorder := httptest.NewRecorder()
 	server.Handler().ServeHTTP(recorder,
-		httptest.NewRequest("POST", "/devices", strings.NewReader(`{"user_id":"u","token":"t"}`)))
+		httptest.NewRequest("POST", "/devices", strings.NewReader(`{"user_id":"u","token":"tok_a"}`)))
 
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusInternalServerError)
 	}
 	if !strings.Contains(lines.String(), "the database is down") {
 		t.Errorf("the failure is not in the log:\n%s", lines.String())
+	}
+	// The device is named: a registration that failed names the token it
+	// was about.
+	failure := logLine(t, lines.String(), "registering a device")
+	if !strings.Contains(failure, `"token":"tok_a"`) {
+		t.Errorf("the failure does not name the device:\n%s", failure)
 	}
 }
 
@@ -180,7 +186,7 @@ func TestRemoveDeviceFindsTheTokenInThePath(t *testing.T) {
 }
 
 // A store failure is the server's problem, not the caller's: 500, and the
-// device is not out of service.
+// device is not out of service. The log names the device.
 func TestRemoveDeviceAnswersInternalErrorWhenTheStoreFails(t *testing.T) {
 	t.Parallel()
 	var lines bytes.Buffer
@@ -195,6 +201,12 @@ func TestRemoveDeviceAnswersInternalErrorWhenTheStoreFails(t *testing.T) {
 	}
 	if !strings.Contains(lines.String(), "the database is down") {
 		t.Errorf("the failure is not in the log:\n%s", lines.String())
+	}
+	// The device is named: a removal that failed names the token it was
+	// about.
+	failure := logLine(t, lines.String(), "removing a device")
+	if !strings.Contains(failure, `"token":"tok_a"`) {
+		t.Errorf("the failure does not name the device:\n%s", failure)
 	}
 }
 

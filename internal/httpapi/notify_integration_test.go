@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -275,7 +276,12 @@ func (f *fakeGateway) Attempts(ctx context.Context) ([]gateway.Attempt, error) {
 
 // newServerOver wires the surface to a real store.
 func newServerOver(repository *store.Store) *httpapi.Server {
-	logger := quietLogger()
+	return newServerOverWithLogger(repository, quietLogger())
+}
+
+// newServerOverWithLogger builds the surface over a real repository, with a
+// logger of the caller's, so a test can read the lines.
+func newServerOverWithLogger(repository *store.Store, logger *slog.Logger) *httpapi.Server {
 	metrics := observability.New(nil, nil, logger)
 	return httpapi.New(deviceregistry.New(repository, logger), ingestion.New(repository, metrics, logger),
 		delivery.New(repository, &fakeGateway{}, metrics, 1, 16, logger), repository, metrics, logger)

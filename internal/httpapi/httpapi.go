@@ -95,7 +95,7 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if v := recover(); v != nil {
-				s.log.ErrorContext(r.Context(), "panic in the handler", "error", v)
+				s.log.ErrorContext(r.Context(), "panic in the handler", "error", v, "route", r.Pattern)
 				writeError(w, http.StatusInternalServerError, "internal_error", "something went wrong")
 			}
 		}()
@@ -108,22 +108,50 @@ func (s *Server) accessLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(recorder, r)
+		// The holder carries the event the request named from its handler to
+		// this line. The context is immutable, so the holder in it is a
+		// pointer the handler writes to.
+		holder := &eventHolder{}
+		ctx := context.WithValue(r.Context(), eventHolderKey{}, holder)
+		// The router sets the pattern on the request it is given, and the
+		// request it is given is the copy that carries the holder.
+		req := r.WithContext(ctx)
+		next.ServeHTTP(recorder, req)
 		duration := time.Since(started)
-		s.log.InfoContext(r.Context(), "request",
+		attrs := []any{
 			"method", r.Method,
-			"route", r.Pattern,
+			"route", req.Pattern,
 			"status", recorder.status,
 			"duration_ms", duration.Milliseconds(),
-		)
+		}
+		// The event the request named, when it named one.
+		if holder.eventID != "" {
+			attrs = append(attrs, "event_id", holder.eventID)
+		}
+		s.log.InfoContext(ctx, "request", attrs...)
 		// A request that matched no route carries no method: the method is
 		// the client's own text, and a new one makes a new series.
-		route, method := r.Pattern, r.Method
+		route, method := req.Pattern, r.Method
 		if route == "" {
 			route, method = "unmatched", ""
 		}
 		s.metrics.Request(method, route, recorder.status, duration)
 	})
+}
+
+// eventHolder carries the event a request named from its handler to the
+// access line.
+type eventHolder struct{ eventID string }
+
+// eventHolderKey is the context key of the holder.
+type eventHolderKey struct{}
+
+// nameEvent records the event a request was about, so the access line can
+// name it.
+func nameEvent(ctx context.Context, eventID string) {
+	if holder, ok := ctx.Value(eventHolderKey{}).(*eventHolder); ok {
+		holder.eventID = eventID
+	}
 }
 
 // statusRecorder remembers the status code the handler wrote.

@@ -49,7 +49,8 @@ func (s *Server) registerDevice(w http.ResponseWriter, r *http.Request) {
 			"that token is registered to another user")
 		return
 	case err != nil:
-		s.log.ErrorContext(r.Context(), "registering a device", "error", err)
+		s.log.ErrorContext(r.Context(), "registering a device", "error", err,
+			"token", request.Token)
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not register the device")
 		return
 	}
@@ -66,8 +67,10 @@ func (s *Server) registerDevice(w http.ResponseWriter, r *http.Request) {
 // The answer is 204 whatever the device was: the caller wants the device out
 // of service, and that is true either way.
 func (s *Server) removeDevice(w http.ResponseWriter, r *http.Request) {
-	if err := s.devices.Remove(r.Context(), r.PathValue("token")); err != nil {
-		s.log.ErrorContext(r.Context(), "removing a device", "error", err)
+	token := r.PathValue("token")
+	if err := s.devices.Remove(r.Context(), token); err != nil {
+		s.log.ErrorContext(r.Context(), "removing a device", "error", err,
+			"token", token)
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not remove the device")
 		return
 	}

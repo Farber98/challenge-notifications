@@ -315,7 +315,8 @@ func (s *Service) record(ctx context.Context, eventID, token string, state store
 			}
 			return
 		}
-		s.log.Warn("recording a delivery outcome", "error", err)
+		s.log.Warn("recording a delivery outcome", "error", err,
+			"event_id", eventID, "token", token)
 		sleep(ctx, backoff(attempt))
 		if ctx.Err() != nil {
 			return
@@ -330,7 +331,8 @@ func (s *Service) expire(ctx context.Context, w store.ClaimedDelivery) {
 		if err == nil {
 			return
 		}
-		s.log.Warn("expiring a device", "error", err)
+		s.log.Warn("expiring a device", "error", err,
+			"event_id", w.EventID, "token", w.Token)
 		sleep(ctx, pollInterval)
 		if ctx.Err() != nil {
 			return

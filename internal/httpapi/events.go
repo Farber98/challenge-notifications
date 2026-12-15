@@ -41,13 +41,16 @@ func (s *Server) traceEvent(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
 	defer cancel()
 
-	trace, err := s.traces.Trace(ctx, r.PathValue("event_id"))
+	eventID := r.PathValue("event_id")
+	nameEvent(r.Context(), eventID)
+	trace, err := s.traces.Trace(ctx, eventID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, "event_not_found", "no such event")
 		return
 	case err != nil:
-		s.log.ErrorContext(r.Context(), "tracing an event", "error", err)
+		s.log.ErrorContext(r.Context(), "tracing an event", "error", err,
+			"event_id", eventID)
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not read the event")
 		return
 	}
