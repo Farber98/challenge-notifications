@@ -54,8 +54,7 @@ func TestConnectFailsFastWhenTheServerRefuses(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Errorf("Connect took %v, want it to fail without waiting", elapsed)
 	}
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) {
+	if _, ok := errors.AsType[*pgconn.PgError](err); !ok {
 		t.Errorf("err = %v, want the server's refusal", err)
 	}
 }

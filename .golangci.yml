@@ -6,6 +6,7 @@ run:
 
 linters:
   enable:
+    - modernize
     - rowserrcheck
     - containedctx
     - contextcheck
