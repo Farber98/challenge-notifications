@@ -21,8 +21,9 @@ import (
 // maxBodyBytes caps a request body at 1 MiB.
 const maxBodyBytes = 1 << 20
 
-// dbTimeout bounds a read of the durable state, so a database that stalls
-// cannot hold the request open. It is the bound the ingest path uses.
+// dbTimeout bounds a call to the durable state, so a database that stalls
+// cannot hold the request open or the ingest connection it waits for. It is
+// the bound the device path and the trace use.
 const dbTimeout = 2 * time.Second
 
 // Devices registers and removes device tokens.
@@ -93,12 +94,12 @@ func (s *Server) Handler() http.Handler {
 // recoverer turns a panic in a handler into a 500.
 func (s *Server) recoverer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer func() {
+		defer func(ctx context.Context) {
 			if v := recover(); v != nil {
-				s.log.ErrorContext(r.Context(), "panic in the handler", "error", v, "route", r.Pattern)
+				s.log.ErrorContext(ctx, "panic in the handler", "error", v, "route", r.Pattern)
 				writeError(w, http.StatusInternalServerError, "internal_error", "something went wrong")
 			}
-		}()
+		}(r.Context())
 		next.ServeHTTP(w, r)
 	})
 }

@@ -23,12 +23,14 @@ import (
 
 // fakeStore answers with a fixed device.
 type fakeStore struct {
-	device   store.Device
-	err      error
-	panics   bool
-	userID   string
-	token    string
-	platform string
+	device      store.Device
+	err         error
+	panics      bool
+	userID      string
+	token       string
+	platform    string
+	deadline    time.Time
+	hasDeadline bool
 }
 
 func (f *fakeStore) RegisterDevice(ctx context.Context, userID, token, platform string) (store.Device, error) {
@@ -36,11 +38,13 @@ func (f *fakeStore) RegisterDevice(ctx context.Context, userID, token, platform 
 		panic("boom")
 	}
 	f.userID, f.token, f.platform = userID, token, platform
+	f.deadline, f.hasDeadline = ctx.Deadline()
 	return f.device, f.err
 }
 
 func (f *fakeStore) RemoveDevice(ctx context.Context, token string) error {
 	f.token = token
+	f.deadline, f.hasDeadline = ctx.Deadline()
 	return f.err
 }
 

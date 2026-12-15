@@ -210,6 +210,29 @@ func TestRemoveDeviceAnswersInternalErrorWhenTheStoreFails(t *testing.T) {
 	}
 }
 
+// The store call carries a deadline of its own, so a database that stalls
+// gives its connection back.
+func TestTheDevicePathGivesTheStoreADeadlineOfItsOwn(t *testing.T) {
+	t.Parallel()
+
+	fake := &fakeStore{}
+	post(t, fake, `{"user_id":"user_1","token":"tok_a"}`)
+	if !fake.hasDeadline {
+		t.Fatal("the registration gave the store no deadline")
+	}
+	if left := time.Until(fake.deadline); left <= 0 {
+		t.Errorf("the registration had %s left, want a deadline of its own", left)
+	}
+
+	remove(t, fake, "/devices/tok_a")
+	if !fake.hasDeadline {
+		t.Fatal("the removal gave the store no deadline")
+	}
+	if left := time.Until(fake.deadline); left <= 0 {
+		t.Errorf("the removal had %s left, want a deadline of its own", left)
+	}
+}
+
 // post sends a registration to the server and returns what it answered.
 func post(t *testing.T, fake *fakeStore, body string) *httptest.ResponseRecorder {
 	t.Helper()

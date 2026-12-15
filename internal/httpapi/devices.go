@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -39,7 +40,10 @@ func (s *Server) registerDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	device, err := s.devices.Register(r.Context(), request.UserID, request.Token, request.Platform)
+	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
+	defer cancel()
+
+	device, err := s.devices.Register(ctx, request.UserID, request.Token, request.Platform)
 	switch {
 	case errors.Is(err, deviceregistry.ErrInvalidRequest):
 		writeError(w, http.StatusBadRequest, "invalid_request", "user_id and token are required")
@@ -68,7 +72,10 @@ func (s *Server) registerDevice(w http.ResponseWriter, r *http.Request) {
 // of service, and that is true either way.
 func (s *Server) removeDevice(w http.ResponseWriter, r *http.Request) {
 	token := r.PathValue("token")
-	if err := s.devices.Remove(r.Context(), token); err != nil {
+	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
+	defer cancel()
+
+	if err := s.devices.Remove(ctx, token); err != nil {
 		s.log.ErrorContext(r.Context(), "removing a device", "error", err,
 			"token", token)
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not remove the device")
