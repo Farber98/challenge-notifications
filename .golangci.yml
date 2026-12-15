@@ -10,6 +10,7 @@ linters:
     - rowserrcheck
     - containedctx
     - contextcheck
+    - forcetypeassert
   exclusions:
     presets:
       - std-error-handling

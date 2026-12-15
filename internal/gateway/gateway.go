@@ -128,12 +128,16 @@ type Client struct {
 func New(opts Options) *Client {
 	// The default transport knows things a hand-built one does not: the
 	// proxy from the environment, HTTP/2 and the dial timeout.
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	// The default keeps two idle connections per host, which would reopen
-	// one for nearly every push. The global cap is the smaller one, so both
-	// have to move.
-	transport.MaxIdleConns = idleConnections
-	transport.MaxIdleConnsPerHost = idleConnections
+	transport := http.DefaultTransport
+	if base, ok := transport.(*http.Transport); ok {
+		// The default keeps two idle connections per host, which would reopen
+		// one for nearly every push. Its global cap of 100 holds the pool
+		// back, so both caps move.
+		clone := base.Clone()
+		clone.MaxIdleConns = idleConnections
+		clone.MaxIdleConnsPerHost = idleConnections
+		transport = clone
+	}
 
 	// The base URL is trimmed of its trailing slash; the callback URL keeps
 	// its path, so it is not trimmed.
