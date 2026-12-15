@@ -59,8 +59,8 @@ func TestAPushThatAnswers202IsRecordedAsDelivered(t *testing.T) {
 	if got.state != store.DeliveryDelivered {
 		t.Errorf("state = %q, want %q", got.state, store.DeliveryDelivered)
 	}
-	if got.status != http.StatusAccepted {
-		t.Errorf("last status = %d, want %d", got.status, http.StatusAccepted)
+	if statusOf(got) != http.StatusAccepted {
+		t.Errorf("last status = %d, want %d", statusOf(got), http.StatusAccepted)
 	}
 }
 
@@ -165,8 +165,8 @@ func TestAFailedPushIsRecordedAsPendingWithItsStatus(t *testing.T) {
 	if got.state != store.DeliveryPending {
 		t.Errorf("state = %q, want %q", got.state, store.DeliveryPending)
 	}
-	if got.status != http.StatusInternalServerError {
-		t.Errorf("last status = %d, want %d", got.status, http.StatusInternalServerError)
+	if statusOf(got) != http.StatusInternalServerError {
+		t.Errorf("last status = %d, want %d", statusOf(got), http.StatusInternalServerError)
 	}
 	if !got.at.After(started) {
 		t.Errorf("the next attempt is at %s, want it in the future", got.at)
@@ -185,8 +185,8 @@ func TestAServiceUnavailableIsRetriedLikeAServerError(t *testing.T) {
 	if got.state != store.DeliveryPending {
 		t.Errorf("state = %q, want %q", got.state, store.DeliveryPending)
 	}
-	if got.status != http.StatusServiceUnavailable {
-		t.Errorf("last status = %d, want %d", got.status, http.StatusServiceUnavailable)
+	if statusOf(got) != http.StatusServiceUnavailable {
+		t.Errorf("last status = %d, want %d", statusOf(got), http.StatusServiceUnavailable)
 	}
 }
 
@@ -221,8 +221,10 @@ func TestAPushThatGotNoAnswerIsNotTriedAgainUntilTheProvidersWindow(t *testing.T
 			if got.state != store.DeliveryPending {
 				t.Errorf("state = %q, want %q", got.state, store.DeliveryPending)
 			}
-			if got.status != 0 {
-				t.Errorf("last status = %d, want 0: no response arrived", got.status)
+			if got.status == nil {
+				t.Errorf("last status is none, want 0: no response arrived")
+			} else if *got.status != 0 {
+				t.Errorf("last status = %d, want 0: no response arrived", *got.status)
 			}
 			if waited := got.at.Sub(started); waited < gateway.Window {
 				t.Errorf("the next attempt is %s away, want the provider's window of %s",
@@ -359,8 +361,8 @@ func TestARateLimitedPushIsRecordedWithItsStatus(t *testing.T) {
 	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	got := dispatch(t, service, st)
 
-	if got.status != http.StatusTooManyRequests {
-		t.Errorf("last status = %d, want %d", got.status, http.StatusTooManyRequests)
+	if statusOf(got) != http.StatusTooManyRequests {
+		t.Errorf("last status = %d, want %d", statusOf(got), http.StatusTooManyRequests)
 	}
 }
 
@@ -438,8 +440,8 @@ func TestABadRequestIsRecordedWithItsStatus(t *testing.T) {
 	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	got := dispatch(t, service, st)
 
-	if got.status != http.StatusBadRequest {
-		t.Errorf("last status = %d, want %d", got.status, http.StatusBadRequest)
+	if statusOf(got) != http.StatusBadRequest {
+		t.Errorf("last status = %d, want %d", statusOf(got), http.StatusBadRequest)
 	}
 }
 
@@ -814,9 +816,9 @@ func TestARowTheLedgerReportsAsAcceptedBecomesDelivered(t *testing.T) {
 	if got.state != store.DeliveryDelivered {
 		t.Errorf("state = %q, want %q", got.state, store.DeliveryDelivered)
 	}
-	if got.status != http.StatusAccepted {
+	if statusOf(got) != http.StatusAccepted {
 		t.Errorf("last status = %d, want %d: the provider accepted it",
-			got.status, http.StatusAccepted)
+			statusOf(got), http.StatusAccepted)
 	}
 }
 
@@ -845,7 +847,7 @@ func TestTheRecoverySendsNothing(t *testing.T) {
 func TestARowTheProviderDidNotAcceptKeepsItsLastStatus(t *testing.T) {
 	t.Parallel()
 	st := newFakeStore()
-	st.open = []store.SendingDelivery{{EventID: "evt_1", Token: "tok_a", Attempts: 1, LastStatus: 500}}
+	st.open = []store.SendingDelivery{{EventID: "evt_1", Token: "tok_a", Attempts: 1, LastStatus: store.Status(500)}}
 	gw := &fakeGateway{}
 
 	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
@@ -857,8 +859,8 @@ func TestARowTheProviderDidNotAcceptKeepsItsLastStatus(t *testing.T) {
 	if got.state != store.DeliveryPending {
 		t.Errorf("state = %q, want %q", got.state, store.DeliveryPending)
 	}
-	if got.status != 500 {
-		t.Errorf("last status = %d, want 500: the status of its last attempt", got.status)
+	if statusOf(got) != 500 {
+		t.Errorf("last status = %d, want 500: the status of its last attempt", statusOf(got))
 	}
 }
 
@@ -1384,8 +1386,17 @@ type record struct {
 	token    string
 	state    store.DeliveryState
 	at       time.Time
-	status   int
+	status   *int
 	deadline time.Time
+}
+
+// statusOf is the provider's status a write carried, and zero when it
+// carried none. It is for the claims that do not care which.
+func statusOf(r record) int {
+	if r.status == nil {
+		return 0
+	}
+	return *r.status
 }
 
 // errStore is the failure the fake store hands out.
@@ -1396,20 +1407,21 @@ var errLedger = errors.New("the provider's log is unreachable")
 
 // fakeStore is the store the delivery package sees.
 type fakeStore struct {
-	mu         sync.Mutex
-	queue      []store.ClaimedDelivery
-	open       []store.SendingDelivery
-	claims     int
-	limit      int
-	failClaim  int
-	failRecord int
-	failExpire int
-	movedOn    bool
-	records    chan record
-	expired    chan string
-	confirmed  []confirmation
-	confirmErr error
-	writes     []time.Time
+	mu          sync.Mutex
+	queue       []store.ClaimedDelivery
+	open        []store.SendingDelivery
+	claims      int
+	limit       int
+	failClaim   int
+	failRecord  int
+	failExpire  int
+	movedOn     bool
+	records     chan record
+	expired     chan string
+	confirmed   []confirmation
+	confirmErr  error
+	confirmFail int
+	writes      []time.Time
 }
 
 func newFakeStore(queue ...store.ClaimedDelivery) *fakeStore {
@@ -1441,7 +1453,7 @@ func (f *fakeStore) Claim(ctx context.Context, limit int) ([]store.ClaimedDelive
 	return out, nil
 }
 
-func (f *fakeStore) Record(ctx context.Context, eventID, token string, state store.DeliveryState, at time.Time, lastStatus int) (bool, error) {
+func (f *fakeStore) Record(ctx context.Context, eventID, token string, state store.DeliveryState, at time.Time, lastStatus *int) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -1499,11 +1511,45 @@ func (f *fakeStore) Confirm(ctx context.Context, eventID, token string, delivere
 	if f.confirmErr != nil {
 		return false, f.confirmErr
 	}
+	f.mu.Lock()
+	fail := f.confirmFail > 0
+	if fail {
+		f.confirmFail--
+	}
+	f.mu.Unlock()
+	if fail {
+		return false, errStore
+	}
 	deadline, _ := ctx.Deadline()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.confirmed = append(f.confirmed, confirmation{eventID: eventID, token: token, at: deliveredAt, deadline: deadline})
 	return true, nil
+}
+
+// A confirmation that fails once is written on the next attempt: the
+// provider's callback is the last we hear about a pair, and it comes once.
+func TestAConfirmationThatFailsOnceIsWrittenOnTheNextAttempt(t *testing.T) {
+	t.Parallel()
+	fake := newFakeStore()
+	fake.confirmFail = 1
+	service := delivery.New(fake, &fakeGateway{}, &fakeMetrics{}, 1, 16, quietLogger())
+
+	wrote, err := service.Confirm(t.Context(), delivery.Confirmation{
+		EventID:     "evt_1",
+		Token:       "tok_a",
+		DeliveredAt: time.Unix(100, 0),
+		Status:      delivery.StatusDelivered,
+	})
+	if err != nil {
+		t.Fatalf("Confirm: %v", err)
+	}
+	if !wrote {
+		t.Error("wrote = false, want true: the row was written on the second attempt")
+	}
+	if len(fake.confirmed) != 1 {
+		t.Errorf("the store recorded %d confirmations, want one", len(fake.confirmed))
+	}
 }
 
 // A confirmation that cannot be written comes back as a failure: the store

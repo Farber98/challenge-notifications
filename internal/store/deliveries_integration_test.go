@@ -238,7 +238,7 @@ func TestAnOpenRowCarriesTheStatusOfItsLastAttempt(t *testing.T) {
 	if _, err := repository.Claim(ctx, 10); err != nil {
 		t.Fatalf("first Claim: %v", err)
 	}
-	if _, err := repository.Record(ctx, "evt_1", "tok_a", store.DeliveryPending, time.Now(), 500); err != nil {
+	if _, err := repository.Record(ctx, "evt_1", "tok_a", store.DeliveryPending, time.Now(), store.Status(500)); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 	if _, err := repository.Claim(ctx, 10); err != nil {
@@ -252,8 +252,47 @@ func TestAnOpenRowCarriesTheStatusOfItsLastAttempt(t *testing.T) {
 	if len(open) != 1 {
 		t.Fatalf("open = %d rows, want the claimed one", len(open))
 	}
-	if open[0].LastStatus != 500 {
-		t.Errorf("last status = %d, want 500: the status of its last attempt", open[0].LastStatus)
+	if open[0].LastStatus == nil {
+		t.Errorf("last status = none, want 500: the status of its last attempt")
+	} else if *open[0].LastStatus != 500 {
+		t.Errorf("last status = %d, want 500: the status of its last attempt", *open[0].LastStatus)
+	}
+}
+
+// A row a worker claimed and never pushed carries no status: the read gives
+// none, and the write back keeps it that way.
+func TestARowThatWasNeverPushedComesBackWithNoStatus(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := testdb.New(t)
+	repository := store.New(db)
+
+	mustRegister(t, repository, "user_1", "tok_a")
+	accept(t, repository, event("evt_1", "user_1"))
+
+	// The claim charges the attempt and marks the row sending. The push
+	// never happens.
+	if _, err := repository.Claim(ctx, 10); err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+
+	open, err := repository.ListSending(ctx)
+	if err != nil {
+		t.Fatalf("ListSending: %v", err)
+	}
+	if len(open) != 1 {
+		t.Fatalf("open = %d rows, want the claimed one", len(open))
+	}
+	if open[0].LastStatus != nil {
+		t.Errorf("last status = %d, want none: the pair was never pushed", *open[0].LastStatus)
+	}
+
+	if _, err := repository.Record(ctx, "evt_1", "tok_a", store.DeliveryPending, time.Now(), open[0].LastStatus); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	row := readDelivery(t, db, "evt_1", "tok_a")
+	if row.lastStatus.Valid {
+		t.Errorf("last status = %d, want none: the pair was never pushed", row.lastStatus.Int64)
 	}
 }
 
@@ -685,7 +724,7 @@ func TestARecordWritesTheStateTheStatusAndTheNextAttempt(t *testing.T) {
 	// The next attempt is pinned, so the assertion does not depend on the
 	// clock's precision.
 	at := time.Date(2026, 5, 23, 18, 53, 49, 0, time.UTC)
-	wrote, err := repository.Record(ctx, "evt_1", "tok_a", store.DeliveryDelivered, at, 202)
+	wrote, err := repository.Record(ctx, "evt_1", "tok_a", store.DeliveryDelivered, at, store.Status(202))
 	if err != nil {
 		t.Fatalf("Record: %v", err)
 	}
@@ -716,7 +755,7 @@ func TestARecordDoesNotWriteARowThatMovedOn(t *testing.T) {
 	accept(t, repository, event("evt_1", "user_1"))
 	setState(t, db, "evt_1", "tok_a", string(store.DeliveryCancelled))
 
-	wrote, err := repository.Record(ctx, "evt_1", "tok_a", store.DeliveryDelivered, time.Now(), 202)
+	wrote, err := repository.Record(ctx, "evt_1", "tok_a", store.DeliveryDelivered, time.Now(), store.Status(202))
 	if err != nil {
 		t.Fatalf("Record: %v", err)
 	}
@@ -841,7 +880,7 @@ func TestTheOutcomeWriteLeavesAConfirmedPairDelivered(t *testing.T) {
 		t.Fatalf("Confirm: %v", err)
 	}
 
-	wrote, err := repository.Record(ctx, "evt_1", "tok_a", store.DeliveryPending, time.Now(), 0)
+	wrote, err := repository.Record(ctx, "evt_1", "tok_a", store.DeliveryPending, time.Now(), store.Status(0))
 	if err != nil {
 		t.Fatalf("Record: %v", err)
 	}
@@ -893,7 +932,7 @@ func TestAFailedRowKeepsItsAttemptCountAndStatus(t *testing.T) {
 	if _, err := repository.Claim(ctx, 10); err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
-	if _, err := repository.Record(ctx, "evt_1", "tok_a", store.DeliveryFailed, time.Now(), 400); err != nil {
+	if _, err := repository.Record(ctx, "evt_1", "tok_a", store.DeliveryFailed, time.Now(), store.Status(400)); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 
@@ -1058,7 +1097,7 @@ func TestA410LeavesAPairThatAlreadyDeliveredAlone(t *testing.T) {
 	if _, err := repository.Claim(ctx, 10); err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
-	if _, err := repository.Record(ctx, "evt_1", "tok_a", store.DeliveryDelivered, time.Now(), 202); err != nil {
+	if _, err := repository.Record(ctx, "evt_1", "tok_a", store.DeliveryDelivered, time.Now(), store.Status(202)); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 

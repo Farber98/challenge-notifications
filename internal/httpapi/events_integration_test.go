@@ -155,7 +155,7 @@ func TestTheTraceTellsAPairNeverPushedFromAPairThatGotNoAnswer(t *testing.T) {
 	}
 	// A push that got no answer is recorded with the status 0.
 	if _, err := repository.Record(t.Context(), "evt_1", "tok_a",
-		store.DeliveryPending, time.Now(), 0); err != nil {
+		store.DeliveryPending, time.Now(), store.Status(0)); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 

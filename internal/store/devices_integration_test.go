@@ -354,7 +354,7 @@ func TestARemovalLeavesAnAttemptInFlight(t *testing.T) {
 
 	// The worker's outcome still lands.
 	wrote, err := repository.Record(ctx, "evt_1", "tok_a",
-		store.DeliveryDelivered, time.Now(), 202)
+		store.DeliveryDelivered, time.Now(), store.Status(202))
 	if err != nil {
 		t.Fatalf("Record: %v", err)
 	}

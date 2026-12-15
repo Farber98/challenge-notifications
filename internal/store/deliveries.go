@@ -24,13 +24,17 @@ type Pair struct {
 	Token   string
 }
 
+// Status is a provider's status for a push, as a pointer, because a row that
+// was never pushed carries none.
+func Status(code int) *int { return new(code) }
+
 // SendingDelivery is a delivery in the sending state: a worker claimed it and
 // never finished it.
 type SendingDelivery struct {
 	EventID    string
 	Token      string
 	Attempts   int
-	LastStatus int
+	LastStatus *int
 }
 
 // ClaimedDelivery is a claimed delivery with what the push needs, and how long
@@ -155,8 +159,10 @@ func (s *Store) Claim(ctx context.Context, limit int) ([]ClaimedDelivery, error)
 func (s *Store) ListSending(ctx context.Context) ([]SendingDelivery, error) {
 	// One statement, so the rows the recovery holds are the rows the
 	// workers cannot claim: only a pending row is claimable.
+	//
+	// The status is read as it is, not flattened to a zero.
 	const query = `
-	SELECT event_id, token, attempts, COALESCE(last_status, 0) AS last_status
+	SELECT event_id, token, attempts, last_status
 	FROM deliveries WHERE state = 'sending';`
 
 	rows, err := s.db.QueryContext(ctx, query)
@@ -184,7 +190,9 @@ func (s *Store) ListSending(ctx context.Context) ([]SendingDelivery, error) {
 //
 // A confirmed pair stays delivered: the provider's confirmation ends the row,
 // and a timeout's outcome write arrives after it.
-func (s *Store) Record(ctx context.Context, eventID, token string, state DeliveryState, nextAttemptAt time.Time, lastStatus int) (bool, error) {
+//
+// The status is a pointer: nil writes no status.
+func (s *Store) Record(ctx context.Context, eventID, token string, state DeliveryState, nextAttemptAt time.Time, lastStatus *int) (bool, error) {
 	// The guard is what makes a late write harmless: only a row that is
 	// still sending takes the outcome.
 	const query = `

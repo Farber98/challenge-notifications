@@ -94,7 +94,7 @@ func TestARowWhoseBudgetIsSpentFailsAfterTheCrash(t *testing.T) {
 		if _, err := repository.Claim(ctx, 1); err != nil {
 			t.Fatalf("Claim: %v", err)
 		}
-		if _, err := repository.Record(ctx, "evt_1", "tok_a", store.DeliveryPending, time.Now(), 500); err != nil {
+		if _, err := repository.Record(ctx, "evt_1", "tok_a", store.DeliveryPending, time.Now(), store.Status(500)); err != nil {
 			t.Fatalf("Record: %v", err)
 		}
 	}

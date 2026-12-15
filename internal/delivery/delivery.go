@@ -20,7 +20,7 @@ import (
 // Store is what the delivery package needs from the durable state.
 type Store interface {
 	Claim(ctx context.Context, limit int) ([]store.ClaimedDelivery, error)
-	Record(ctx context.Context, eventID, token string, state store.DeliveryState, nextAttemptAt time.Time, lastStatus int) (bool, error)
+	Record(ctx context.Context, eventID, token string, state store.DeliveryState, nextAttemptAt time.Time, lastStatus *int) (bool, error)
 	ExpireDevice(ctx context.Context, eventID, token string) error
 	ListSending(ctx context.Context) ([]store.SendingDelivery, error)
 	Confirm(ctx context.Context, eventID, token string, deliveredAt time.Time) (bool, error)
@@ -68,6 +68,11 @@ const (
 	// write that hangs gives its connection back, and the write is tried
 	// again.
 	recordTimeout = 10 * time.Second
+	// confirmAttempts is how many times the confirmation write is tried: the
+	// provider sends the callback once, so a failure here loses the evidence
+	// for good. Three covers a transient failure; an outage is not waited out,
+	// because the request would hold for the whole budget.
+	confirmAttempts = 3
 )
 
 // Service dispatches the deliveries.
@@ -129,11 +134,12 @@ func (s *Service) Recover(ctx context.Context, open []store.SendingDelivery, set
 		}
 		for _, row := range open {
 			state := store.DeliveryPending
+			// The row keeps the status it came with, unless the provider took it.
 			status := row.LastStatus
 			switch {
 			case accepted[store.Pair{EventID: row.EventID, Token: row.Token}]:
 				state = store.DeliveryDelivered
-				status = http.StatusAccepted
+				status = store.Status(http.StatusAccepted)
 			case row.Attempts >= retryBudget:
 				state = store.DeliveryFailed
 			}
@@ -151,20 +157,40 @@ func (s *Service) Recover(ctx context.Context, open []store.SendingDelivery, set
 //
 // The write outlives the request that carried it: the provider sends the
 // callback once and nothing retries it, so a write that dies with the request
-// loses the evidence for good.
+// loses the evidence for good. It outlives a failure too: the write is tried
+// again inside its budget, because a lost confirmation is a pair pushed twice.
 func (s *Service) Confirm(ctx context.Context, c Confirmation) (bool, error) {
 	if c.Status != StatusDelivered {
 		return false, nil
 	}
-	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
-	defer cancel()
-	wrote, err := s.store.Confirm(write, c.EventID, c.Token, c.DeliveredAt)
-	if err != nil {
-		return false, err
+	// The budget is the one the single attempt had, so the handler waits no
+	// longer than it did. Each attempt takes what is left of it, so a write
+	// that waits for a connection is not cut short.
+	deadline := time.Now().Add(recordTimeout)
+	var err error
+	for attempt := 1; attempt <= confirmAttempts; attempt++ {
+		write, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+		var wrote bool
+		wrote, err = s.store.Confirm(write, c.EventID, c.Token, c.DeliveredAt)
+		cancel()
+		if err == nil {
+			s.log.InfoContext(ctx, "delivery confirmation",
+				"event_id", c.EventID, "token", c.Token, "wrote", wrote)
+			return wrote, nil
+		}
+		s.log.Warn("recording a delivery confirmation", "error", err,
+			"event_id", c.EventID, "token", c.Token)
+		if attempt == confirmAttempts || time.Now().After(deadline) {
+			break
+		}
+		// The wait cannot carry the handler past the budget.
+		wait := backoff(attempt)
+		if remaining := time.Until(deadline); wait > remaining {
+			wait = remaining
+		}
+		sleep(context.WithoutCancel(ctx), wait)
 	}
-	s.log.InfoContext(ctx, "delivery confirmation",
-		"event_id", c.EventID, "token", c.Token, "wrote", wrote)
-	return wrote, nil
+	return false, err
 }
 
 // work is one worker's loop: claim the rows that may go out, push them, and
@@ -240,7 +266,7 @@ func (s *Service) dispatch(ctx context.Context, w store.ClaimedDelivery) {
 		// the answer is the time the provider took.
 		s.metrics.Latency(w.Age + answered)
 	}
-	s.record(outcome, w.EventID, w.Token, state, at, res.Status)
+	s.record(outcome, w.EventID, w.Token, state, at, new(res.Status))
 }
 
 // classify turns one gateway answer into the row's next state, the time it
@@ -303,7 +329,7 @@ func (s *Service) retry(w store.ClaimedDelivery, reason observability.RetryReaso
 // connection back and the next attempt tries again. The interval between
 // attempts is the same backoff a retry gets, so a store that is down is asked
 // less often the longer it is down.
-func (s *Service) record(ctx context.Context, eventID, token string, state store.DeliveryState, at time.Time, status int) {
+func (s *Service) record(ctx context.Context, eventID, token string, state store.DeliveryState, at time.Time, status *int) {
 	for attempt := 1; ; attempt++ {
 		write, cancel := context.WithTimeout(ctx, recordTimeout)
 		wrote, err := s.store.Record(write, eventID, token, state, at, status)
