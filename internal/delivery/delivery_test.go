@@ -591,6 +591,29 @@ func TestAnExpiryThatFailsOnceIsRetried(t *testing.T) {
 	}
 }
 
+// The expiry write carries a deadline of its own, so a database that stalls
+// gives the connection back.
+func TestTheExpiryWriteCarriesADeadlineOfItsOwn(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore(claimed("evt_1", "tok_a", 1))
+	gw := &fakeGateway{answers: []answer{{status: http.StatusGone}}}
+
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go service.Run(ctx)
+
+	select {
+	case <-st.expired:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the device was not expired")
+	}
+
+	if left := time.Until(st.expireDeadline()); left <= 0 {
+		t.Errorf("the expiry had %s left, want a deadline of its own", left)
+	}
+}
+
 // A failed expiry names the event and the device: the token stays in service
 // until the write lands, and the pair it is about has to be findable.
 func TestAFailedExpiryNamesThePair(t *testing.T) {
@@ -749,6 +772,23 @@ func TestTheConfirmationWriteCarriesADeadlineOfItsOwn(t *testing.T) {
 	}
 }
 
+// The claim carries a deadline of its own, so a database that stalls gives
+// the connection back instead of holding it until the service stops.
+func TestTheClaimCarriesADeadlineOfItsOwn(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore()
+	service := delivery.New(st, &fakeGateway{}, &fakeMetrics{}, 1, 16, quietLogger())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go service.Run(ctx)
+
+	waitForClaims(t, st, 1)
+
+	if left := time.Until(st.claimDeadline()); left <= 0 {
+		t.Errorf("the claim had %s left, want a deadline of its own", left)
+	}
+}
+
 // A push in flight when the worker is cancelled still records its outcome.
 func TestAPushInFlightWhenTheWorkerIsCancelledStillRecordsItsOutcome(t *testing.T) {
 	t.Parallel()
@@ -839,6 +879,38 @@ func TestTheRecoverySendsNothing(t *testing.T) {
 
 	if got := gw.pushes(); len(got) != 0 {
 		t.Errorf("the recovery sent %d pushes, want none", len(got))
+	}
+}
+
+// The recovery says how many rows it resumed, delivered and failed, and a row
+// it failed is logged at error level, naming the pair.
+func TestTheRecoverySaysWhatItSettled(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore()
+	st.open = []store.SendingDelivery{
+		{EventID: "evt_1", Token: "tok_a", Attempts: 1},
+		{EventID: "evt_2", Token: "tok_b", Attempts: 1},
+		{EventID: "evt_3", Token: "tok_c", Attempts: 10},
+	}
+	gw := &fakeGateway{attempts: []gateway.Attempt{
+		{EventID: "evt_1", Token: "tok_a", Status: http.StatusAccepted},
+	}}
+	logs := &logCapture{}
+
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, slog.New(slog.NewJSONHandler(logs, nil)))
+	if err := service.Recover(t.Context(), st.open, 0); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+
+	summary := waitForLog(t, logs, "resolving the deliveries a crash left open")
+	for _, want := range []string{`"rows":3`, `"resumed":1`, `"delivered":1`, `"failed":1`} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("the summary = %s, want %s", summary, want)
+		}
+	}
+	failed := waitForLog(t, logs, "a delivery ran out of attempts")
+	if !strings.Contains(failed, `"event_id":"evt_3"`) || !strings.Contains(failed, `"token":"tok_c"`) {
+		t.Errorf("the failed row = %s, want the event and the device named", failed)
 	}
 }
 
@@ -1407,21 +1479,23 @@ var errLedger = errors.New("the provider's log is unreachable")
 
 // fakeStore is the store the delivery package sees.
 type fakeStore struct {
-	mu          sync.Mutex
-	queue       []store.ClaimedDelivery
-	open        []store.SendingDelivery
-	claims      int
-	limit       int
-	failClaim   int
-	failRecord  int
-	failExpire  int
-	movedOn     bool
-	records     chan record
-	expired     chan string
-	confirmed   []confirmation
-	confirmErr  error
-	confirmFail int
-	writes      []time.Time
+	mu               sync.Mutex
+	queue            []store.ClaimedDelivery
+	open             []store.SendingDelivery
+	claims           int
+	limit            int
+	failClaim        int
+	failRecord       int
+	failExpire       int
+	movedOn          bool
+	records          chan record
+	expired          chan string
+	confirmed        []confirmation
+	confirmErr       error
+	confirmFail      int
+	writes           []time.Time
+	claimDeadlineAt  time.Time
+	expireDeadlineAt time.Time
 }
 
 func newFakeStore(queue ...store.ClaimedDelivery) *fakeStore {
@@ -1436,9 +1510,11 @@ func (f *fakeStore) Claim(ctx context.Context, limit int) ([]store.ClaimedDelive
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	deadline, _ := ctx.Deadline()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.claims++
+	f.claimDeadlineAt = deadline
 	f.limit = limit
 	if f.failClaim > 0 {
 		f.failClaim--
@@ -1480,11 +1556,13 @@ func (f *fakeStore) ExpireDevice(ctx context.Context, eventID, token string) err
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	deadline, _ := ctx.Deadline()
 	f.mu.Lock()
 	fail := f.failExpire > 0
 	if fail {
 		f.failExpire--
 	}
+	f.expireDeadlineAt = deadline
 	f.mu.Unlock()
 	if fail {
 		return errStore
@@ -1594,6 +1672,20 @@ func (f *fakeStore) claimCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.claims
+}
+
+// claimDeadline is the deadline the last claim carried.
+func (f *fakeStore) claimDeadline() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.claimDeadlineAt
+}
+
+// expireDeadline is the deadline the last expiry carried.
+func (f *fakeStore) expireDeadline() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.expireDeadlineAt
 }
 
 // writeTimes are the moments the store was asked to write an outcome.

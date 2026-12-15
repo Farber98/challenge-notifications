@@ -118,9 +118,16 @@ func (s *Server) accessLog(next http.Handler) http.Handler {
 		req := r.WithContext(ctx)
 		next.ServeHTTP(recorder, req)
 		duration := time.Since(started)
+		// A request that matched no route has no pattern: the route is
+		// "unmatched", and the metric carries no method, because the method
+		// is the client's own text and a new one makes a new series.
+		route, method := req.Pattern, r.Method
+		if route == "" {
+			route, method = "unmatched", ""
+		}
 		attrs := []any{
 			"method", r.Method,
-			"route", req.Pattern,
+			"route", route,
 			"status", recorder.status,
 			"duration_ms", duration.Milliseconds(),
 		}
@@ -129,12 +136,6 @@ func (s *Server) accessLog(next http.Handler) http.Handler {
 			attrs = append(attrs, "event_id", holder.eventID)
 		}
 		s.log.InfoContext(ctx, "request", attrs...)
-		// A request that matched no route carries no method: the method is
-		// the client's own text, and a new one makes a new series.
-		route, method := req.Pattern, r.Method
-		if route == "" {
-			route, method = "unmatched", ""
-		}
 		s.metrics.Request(method, route, recorder.status, duration)
 	})
 }

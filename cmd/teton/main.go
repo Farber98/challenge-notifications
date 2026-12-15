@@ -141,9 +141,12 @@ func run(logger *slog.Logger) error {
 	// a base that points somewhere else loses every confirmation, and
 	// nothing else says so. The pool sizes are named here because an
 	// operator who has to lower them sees the demand at startup rather
-	// than a connection error under load.
+	// than a connection error under load. The worker count and the batch
+	// are named because they set the ceiling on the pushes in flight, and
+	// the gauge that counts them has no denominator without them.
 	logger.Info("listening", "addr", cfg.ListenAddr, "callback", callbackURL,
-		"ingest_pool", cfg.IngestPoolSize, "delivery_pool", cfg.DeliveryPoolSize)
+		"ingest_pool", cfg.IngestPoolSize, "delivery_pool", cfg.DeliveryPoolSize,
+		"workers", cfg.DeliveryWorkers, "batch", cfg.DeliveryBatch)
 
 	failed := serve(ctx, server, listener)
 

@@ -64,10 +64,13 @@ const (
 	firstBackoff = 200 * time.Millisecond
 	// maxBackoff is the longest a retry waits.
 	maxBackoff = 5 * time.Second
-	// recordTimeout is how long one attempt to write the outcome gets. A
-	// write that hangs gives its connection back, and the write is tried
-	// again.
-	recordTimeout = 10 * time.Second
+	// claimTimeout is how long one claim may take. It is far above what a
+	// claim costs, so it bounds a stalled database and not a busy one, and a
+	// claim that runs out gives its connection back.
+	claimTimeout = 2 * time.Second
+	// writeTimeout is how long one attempt to write gets. A write that hangs
+	// gives its connection back, and the write is tried again.
+	writeTimeout = 10 * time.Second
 	// confirmAttempts is how many times the confirmation write is tried: the
 	// provider sends the callback once, so a failure here loses the evidence
 	// for good. Three covers a transient failure; an outage is not waited out,
@@ -132,6 +135,7 @@ func (s *Service) Recover(ctx context.Context, open []store.SendingDelivery, set
 				accepted[store.Pair{EventID: a.EventID, Token: a.Token}] = true
 			}
 		}
+		resumed, delivered, failed := 0, 0, 0
 		for _, row := range open {
 			state := store.DeliveryPending
 			// The row keeps the status it came with, unless the provider took it.
@@ -140,11 +144,21 @@ func (s *Service) Recover(ctx context.Context, open []store.SendingDelivery, set
 			case accepted[store.Pair{EventID: row.EventID, Token: row.Token}]:
 				state = store.DeliveryDelivered
 				status = store.Status(http.StatusAccepted)
+				delivered++
 			case row.Attempts >= retryBudget:
 				state = store.DeliveryFailed
+				failed++
+				// The notification is lost: nothing picks a failed row up again.
+				s.log.Error("a delivery ran out of attempts",
+					"event_id", row.EventID, "token", row.Token)
+			default:
+				resumed++
 			}
 			s.record(ctx, row.EventID, row.Token, state, time.Now(), status)
 		}
+		s.log.InfoContext(ctx, "resolving the deliveries a crash left open",
+			"rows", len(open), "resumed", resumed, "delivered", delivered,
+			"failed", failed)
 		return nil
 	}
 }
@@ -166,7 +180,7 @@ func (s *Service) Confirm(ctx context.Context, c Confirmation) (bool, error) {
 	// The budget is the one the single attempt had, so the handler waits no
 	// longer than it did. Each attempt takes what is left of it, so a write
 	// that waits for a connection is not cut short.
-	deadline := time.Now().Add(recordTimeout)
+	deadline := time.Now().Add(writeTimeout)
 	var err error
 	for attempt := 1; attempt <= confirmAttempts; attempt++ {
 		write, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
@@ -178,8 +192,6 @@ func (s *Service) Confirm(ctx context.Context, c Confirmation) (bool, error) {
 				"event_id", c.EventID, "token", c.Token, "wrote", wrote)
 			return wrote, nil
 		}
-		s.log.Warn("recording a delivery confirmation", "error", err,
-			"event_id", c.EventID, "token", c.Token)
 		if attempt == confirmAttempts || time.Now().After(deadline) {
 			break
 		}
@@ -197,7 +209,9 @@ func (s *Service) Confirm(ctx context.Context, c Confirmation) (bool, error) {
 // record what came back.
 func (s *Service) work(ctx context.Context) {
 	for ctx.Err() == nil {
-		claimed, err := s.store.Claim(ctx, s.batch)
+		claim, cancel := context.WithTimeout(ctx, claimTimeout)
+		claimed, err := s.store.Claim(claim, s.batch)
+		cancel()
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -331,7 +345,7 @@ func (s *Service) retry(w store.ClaimedDelivery, reason observability.RetryReaso
 // less often the longer it is down.
 func (s *Service) record(ctx context.Context, eventID, token string, state store.DeliveryState, at time.Time, status *int) {
 	for attempt := 1; ; attempt++ {
-		write, cancel := context.WithTimeout(ctx, recordTimeout)
+		write, cancel := context.WithTimeout(ctx, writeTimeout)
 		wrote, err := s.store.Record(write, eventID, token, state, at, status)
 		cancel()
 		if err == nil {
@@ -353,7 +367,9 @@ func (s *Service) record(ctx context.Context, eventID, token string, state store
 // expire takes the token out of service and ends the deliveries it holds.
 func (s *Service) expire(ctx context.Context, w store.ClaimedDelivery) {
 	for {
-		err := s.store.ExpireDevice(ctx, w.EventID, w.Token)
+		write, cancel := context.WithTimeout(ctx, writeTimeout)
+		err := s.store.ExpireDevice(write, w.EventID, w.Token)
+		cancel()
 		if err == nil {
 			return
 		}
