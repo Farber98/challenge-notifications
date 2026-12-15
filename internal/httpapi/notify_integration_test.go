@@ -18,6 +18,7 @@ import (
 	"github.com/Farber98/challenge-notifications/internal/gateway"
 	"github.com/Farber98/challenge-notifications/internal/httpapi"
 	"github.com/Farber98/challenge-notifications/internal/ingestion"
+	"github.com/Farber98/challenge-notifications/internal/observability"
 	"github.com/Farber98/challenge-notifications/internal/store"
 	"github.com/Farber98/challenge-notifications/internal/testdb"
 )
@@ -254,12 +255,17 @@ func TestAFailedCommitAnswers500AndLeavesNoRows(t *testing.T) {
 
 // fakeGateway stands in for the provider. These tests never start the
 // workers, so it is never asked to push, and its ledger holds what the test
-// gave it.
+// gave it. A release channel holds the push open, so a test can see the row
+// while it is in flight.
 type fakeGateway struct {
 	attempts []gateway.Attempt
+	release  chan struct{}
 }
 
 func (f *fakeGateway) Push(ctx context.Context, p gateway.Push) (gateway.Result, error) {
+	if f.release != nil {
+		<-f.release
+	}
 	return gateway.Result{Status: http.StatusAccepted}, nil
 }
 
@@ -270,8 +276,9 @@ func (f *fakeGateway) Attempts(ctx context.Context) ([]gateway.Attempt, error) {
 // newServerOver wires the surface to a real store.
 func newServerOver(repository *store.Store) *httpapi.Server {
 	logger := quietLogger()
-	return httpapi.New(deviceregistry.New(repository, logger), ingestion.New(repository, logger),
-		delivery.New(repository, &fakeGateway{}, 1, 16, logger), repository, logger)
+	metrics := observability.New(nil, nil, logger)
+	return httpapi.New(deviceregistry.New(repository, logger), ingestion.New(repository, metrics, logger),
+		delivery.New(repository, &fakeGateway{}, metrics, 1, 16, logger), repository, metrics, logger)
 }
 
 // mustRegister puts a device in service for a user.

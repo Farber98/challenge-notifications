@@ -17,6 +17,7 @@ import (
 
 	"github.com/Farber98/challenge-notifications/internal/delivery"
 	"github.com/Farber98/challenge-notifications/internal/gateway"
+	"github.com/Farber98/challenge-notifications/internal/observability"
 	"github.com/Farber98/challenge-notifications/internal/store"
 )
 
@@ -26,7 +27,7 @@ func TestThePushBodyCarriesTheClaimedRow(t *testing.T) {
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
 	gw := &fakeGateway{answers: []answer{{status: http.StatusAccepted}}}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	dispatch(t, service, st)
 
 	pushes := gw.pushes()
@@ -52,7 +53,7 @@ func TestAPushThatAnswers202IsRecordedAsDelivered(t *testing.T) {
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
 	gw := &fakeGateway{answers: []answer{{status: http.StatusAccepted}}}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	got := dispatch(t, service, st)
 
 	if got.state != store.DeliveryDelivered {
@@ -69,7 +70,7 @@ func TestTheWorkerStopsClaimingWhenTheContextEnds(t *testing.T) {
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
 	gw := &fakeGateway{answers: []answer{{status: http.StatusAccepted}}}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {
@@ -99,7 +100,7 @@ func TestTheWorkerKeepsClaimingAfterAnEmptyClaim(t *testing.T) {
 	st := newFakeStore()
 	gw := &fakeGateway{answers: []answer{{status: http.StatusAccepted}}}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	go service.Run(ctx)
@@ -136,7 +137,7 @@ func TestTheRetryDelayDoublesAndStopsAtTheCap(t *testing.T) {
 			st := newFakeStore(claimed("evt_1", "tok_a", c.attempts))
 			gw := &fakeGateway{answers: []answer{{status: http.StatusInternalServerError}}}
 
-			service := delivery.New(st, gw, 1, 16, quietLogger())
+			service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 			started := time.Now()
 			got := dispatch(t, service, st)
 
@@ -157,7 +158,7 @@ func TestAFailedPushIsRecordedAsPendingWithItsStatus(t *testing.T) {
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
 	gw := &fakeGateway{answers: []answer{{status: http.StatusInternalServerError}}}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	started := time.Now()
 	got := dispatch(t, service, st)
 
@@ -178,7 +179,7 @@ func TestAServiceUnavailableIsRetriedLikeAServerError(t *testing.T) {
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
 	gw := &fakeGateway{answers: []answer{{status: http.StatusServiceUnavailable}}}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	got := dispatch(t, service, st)
 
 	if got.state != store.DeliveryPending {
@@ -213,7 +214,7 @@ func TestAPushThatGotNoAnswerIsNotTriedAgainUntilTheProvidersWindow(t *testing.T
 			st := newFakeStore(claimed("evt_1", "tok_a", 1))
 			gw := &fakeGateway{answers: []answer{{err: c.err}}}
 
-			service := delivery.New(st, gw, 1, 16, quietLogger())
+			service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 			started := time.Now()
 			got := dispatch(t, service, st)
 
@@ -238,7 +239,7 @@ func TestTheWindowRunsFromThePushAndNotFromTheMomentWeGaveUp(t *testing.T) {
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
 	gw := &fakeGateway{answers: []answer{{err: errors.New("the connection broke"), delay: time.Second}}}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	started := time.Now()
 	got := dispatch(t, service, st)
 
@@ -253,7 +254,7 @@ func TestTheWorkerClaimsTheBatchItWasGiven(t *testing.T) {
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
 	gw := &fakeGateway{answers: []answer{{status: http.StatusAccepted}}}
 
-	service := delivery.New(st, gw, 1, 64, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 64, quietLogger())
 	dispatch(t, service, st)
 
 	if got := st.claimedLimit(); got != 64 {
@@ -268,7 +269,7 @@ func TestTheOutcomeWriteGetsItsOwnBudget(t *testing.T) {
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
 	gw := &fakeGateway{answers: []answer{{err: context.DeadlineExceeded, delay: time.Second}}}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	got := dispatch(t, service, st)
 
 	if got.deadline.IsZero() {
@@ -287,7 +288,7 @@ func TestADeliveryThatRunsOutOfAttemptsIsLoggedAtErrorLevel(t *testing.T) {
 	gw := &fakeGateway{answers: []answer{{status: http.StatusInternalServerError}}}
 	logs := &logCapture{}
 
-	service := delivery.New(st, gw, 1, 16, slog.New(slog.NewJSONHandler(logs, nil)))
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, slog.New(slog.NewJSONHandler(logs, nil)))
 	dispatch(t, service, st)
 
 	line := logs.String()
@@ -305,7 +306,7 @@ func TestARateLimitedPushIsScheduledAfterTheGatewaysDelay(t *testing.T) {
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
 	gw := &fakeGateway{answers: []answer{{status: http.StatusTooManyRequests, retry: time.Second}}}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	started := time.Now()
 	got := dispatch(t, service, st)
 
@@ -324,7 +325,7 @@ func TestARateLimitedPushWithoutADelayFallsBackToTheBackoff(t *testing.T) {
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
 	gw := &fakeGateway{answers: []answer{{status: http.StatusTooManyRequests}}}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	started := time.Now()
 	got := dispatch(t, service, st)
 
@@ -341,7 +342,7 @@ func TestARateLimitedPushIsRetriedPastTheBudget(t *testing.T) {
 	st := newFakeStore(claimed("evt_1", "tok_a", 10))
 	gw := &fakeGateway{answers: []answer{{status: http.StatusTooManyRequests, retry: time.Second}}}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	got := dispatch(t, service, st)
 
 	if got.state != store.DeliveryPending {
@@ -355,7 +356,7 @@ func TestARateLimitedPushIsRecordedWithItsStatus(t *testing.T) {
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
 	gw := &fakeGateway{answers: []answer{{status: http.StatusTooManyRequests, retry: time.Second}}}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	got := dispatch(t, service, st)
 
 	if got.status != http.StatusTooManyRequests {
@@ -380,7 +381,7 @@ func TestTheAttemptThatSpendsTheBudgetFailsTheDelivery(t *testing.T) {
 			st := newFakeStore(claimed("evt_1", "tok_a", c.attempts))
 			gw := &fakeGateway{answers: []answer{{status: http.StatusInternalServerError}}}
 
-			service := delivery.New(st, gw, 1, 16, quietLogger())
+			service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 			got := dispatch(t, service, st)
 
 			if got.state != c.want {
@@ -402,7 +403,7 @@ func TestAPairWhoseFirstAttemptGotNoAnswerIsDeliveredByTheSecond(t *testing.T) {
 	// A batch of one, so the two attempts happen one after the other: the
 	// fake store has no gate, and a bigger batch would push the same pair
 	// twice at once.
-	service := delivery.New(st, gw, 1, 1, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 1, quietLogger())
 	first := dispatch(t, service, st)
 	if first.state != store.DeliveryPending {
 		t.Errorf("the first attempt left %q, want %q", first.state, store.DeliveryPending)
@@ -420,7 +421,7 @@ func TestABadRequestFailsTheDelivery(t *testing.T) {
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
 	gw := &fakeGateway{answers: []answer{{status: http.StatusBadRequest}}}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	got := dispatch(t, service, st)
 
 	if got.state != store.DeliveryFailed {
@@ -434,7 +435,7 @@ func TestABadRequestIsRecordedWithItsStatus(t *testing.T) {
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
 	gw := &fakeGateway{answers: []answer{{status: http.StatusBadRequest}}}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	got := dispatch(t, service, st)
 
 	if got.status != http.StatusBadRequest {
@@ -450,7 +451,7 @@ func TestARefusedRequestIsLoggedAtErrorLevel(t *testing.T) {
 	gw := &fakeGateway{answers: []answer{{status: http.StatusBadRequest}}}
 	logs := &logCapture{}
 
-	service := delivery.New(st, gw, 1, 16, slog.New(slog.NewJSONHandler(logs, nil)))
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, slog.New(slog.NewJSONHandler(logs, nil)))
 	dispatch(t, service, st)
 
 	line := logs.String()
@@ -469,7 +470,7 @@ func TestAGoneAnswerExpiresTheDeviceAndRecordsNothing(t *testing.T) {
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
 	gw := &fakeGateway{answers: []answer{{status: http.StatusGone}}}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	go service.Run(ctx)
@@ -497,7 +498,7 @@ func TestAClaimThatFailsOnceIsClaimedAgain(t *testing.T) {
 	st.failClaim = 1
 	gw := &fakeGateway{answers: []answer{{status: http.StatusAccepted}}}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	got := dispatch(t, service, st)
 
 	if got.state != store.DeliveryDelivered {
@@ -513,7 +514,7 @@ func TestARecordThatFailsTwiceIsWrittenOnTheThirdTry(t *testing.T) {
 	st.failRecord = 2
 	gw := &fakeGateway{answers: []answer{{status: http.StatusAccepted}}}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	got := dispatch(t, service, st)
 
 	if got.state != store.DeliveryDelivered {
@@ -529,7 +530,7 @@ func TestTheOutcomeWriteWaitsBetweenItsAttempts(t *testing.T) {
 	st.failRecord = 2
 	gw := &fakeGateway{answers: []answer{{status: http.StatusAccepted}}}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	dispatch(t, service, st)
 
 	writes := st.writeTimes()
@@ -555,7 +556,7 @@ func TestAnExpiryThatFailsOnceIsRetried(t *testing.T) {
 	st.failExpire = 1
 	gw := &fakeGateway{answers: []answer{{status: http.StatusGone}}}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	go service.Run(ctx)
@@ -579,7 +580,7 @@ func TestADeliveryThatMovedOnIsLogged(t *testing.T) {
 	gw := &fakeGateway{answers: []answer{{status: http.StatusAccepted}}}
 	logs := &logCapture{}
 
-	service := delivery.New(st, gw, 1, 16, slog.New(slog.NewJSONHandler(logs, nil)))
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, slog.New(slog.NewJSONHandler(logs, nil)))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	go service.Run(ctx)
@@ -598,7 +599,7 @@ func TestADeliveryThatMovedOnIsLogged(t *testing.T) {
 func TestAConfirmationWritesTheRowAndIsLoggedNamingTheEventAndTheDevice(t *testing.T) {
 	t.Parallel()
 	logs := &logCapture{}
-	service := delivery.New(newFakeStore(), &fakeGateway{}, 1, 16, slog.New(slog.NewJSONHandler(logs, nil)))
+	service := delivery.New(newFakeStore(), &fakeGateway{}, &fakeMetrics{}, 1, 16, slog.New(slog.NewJSONHandler(logs, nil)))
 
 	wrote, err := service.Confirm(t.Context(), delivery.Confirmation{
 		EventID:     "evt_1",
@@ -633,7 +634,7 @@ func TestAConfirmationWritesTheRowAndIsLoggedNamingTheEventAndTheDevice(t *testi
 func TestAConfirmationThatIsNotDeliveredWritesNothing(t *testing.T) {
 	t.Parallel()
 	fake := newFakeStore()
-	service := delivery.New(fake, &fakeGateway{}, 1, 16, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	service := delivery.New(fake, &fakeGateway{}, &fakeMetrics{}, 1, 16, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 
 	wrote, err := service.Confirm(t.Context(), delivery.Confirmation{
 		EventID:     "evt_1",
@@ -658,7 +659,7 @@ func TestAConfirmationThatIsNotDeliveredWritesNothing(t *testing.T) {
 func TestTheConfirmationWriteOutlivesTheRequestThatCarriedIt(t *testing.T) {
 	t.Parallel()
 	fake := newFakeStore()
-	service := delivery.New(fake, &fakeGateway{}, 1, 16, quietLogger())
+	service := delivery.New(fake, &fakeGateway{}, &fakeMetrics{}, 1, 16, quietLogger())
 
 	// The caller goes away before the write lands.
 	ctx, cancel := context.WithCancel(t.Context())
@@ -686,7 +687,7 @@ func TestTheConfirmationWriteOutlivesTheRequestThatCarriedIt(t *testing.T) {
 func TestTheConfirmationWriteCarriesADeadlineOfItsOwn(t *testing.T) {
 	t.Parallel()
 	fake := newFakeStore()
-	service := delivery.New(fake, &fakeGateway{}, 1, 16, quietLogger())
+	service := delivery.New(fake, &fakeGateway{}, &fakeMetrics{}, 1, 16, quietLogger())
 
 	// The request carries no deadline of its own, so the write's deadline
 	// is the service's.
@@ -717,7 +718,7 @@ func TestAPushInFlightWhenTheWorkerIsCancelledStillRecordsItsOutcome(t *testing.
 		started: make(chan struct{}, 1),
 	}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	go service.Run(ctx)
@@ -747,7 +748,7 @@ func TestTheOpenRowsAreReadFromTheStore(t *testing.T) {
 	st.open = []store.SendingDelivery{{EventID: "evt_1", Token: "tok_a", Attempts: 1}}
 	gw := &fakeGateway{}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	got, err := service.Open(t.Context())
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -766,7 +767,7 @@ func TestARowTheLedgerReportsAsAcceptedBecomesDelivered(t *testing.T) {
 		{EventID: "evt_1", Token: "tok_a", Status: http.StatusAccepted},
 	}}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	if err := service.Recover(t.Context(), st.open, 0); err != nil {
 		t.Fatalf("Recover: %v", err)
 	}
@@ -791,7 +792,7 @@ func TestTheRecoverySendsNothing(t *testing.T) {
 		{EventID: "evt_1", Token: "tok_a", Status: http.StatusAccepted},
 	}}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	if err := service.Recover(t.Context(), st.open, 0); err != nil {
 		t.Fatalf("Recover: %v", err)
 	}
@@ -809,7 +810,7 @@ func TestARowTheProviderDidNotAcceptKeepsItsLastStatus(t *testing.T) {
 	st.open = []store.SendingDelivery{{EventID: "evt_1", Token: "tok_a", Attempts: 1, LastStatus: 500}}
 	gw := &fakeGateway{}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	if err := service.Recover(t.Context(), st.open, 0); err != nil {
 		t.Fatalf("Recover: %v", err)
 	}
@@ -832,7 +833,7 @@ func TestAnAttemptTheProviderHeldIsNotAnAcceptance(t *testing.T) {
 		{EventID: "evt_1", Token: "tok_a", Status: 0},
 	}}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	if err := service.Recover(t.Context(), st.open, 0); err != nil {
 		t.Fatalf("Recover: %v", err)
 	}
@@ -850,7 +851,7 @@ func TestARecoveryWithNoOpenRowsDoesNotAskTheLedger(t *testing.T) {
 	st := newFakeStore()
 	gw := &fakeGateway{}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	if err := service.Recover(t.Context(), nil, 50*time.Millisecond); err != nil {
 		t.Fatalf("Recover: %v", err)
 	}
@@ -868,7 +869,7 @@ func TestARecoveryRetriesAWriteThatFails(t *testing.T) {
 	st.failRecord = 1
 	gw := &fakeGateway{}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	if err := service.Recover(t.Context(), st.open, 0); err != nil {
 		t.Fatalf("Recover: %v", err)
 	}
@@ -888,7 +889,7 @@ func TestTheRecoveryStopsWritingWhenTheContextEnds(t *testing.T) {
 	st.failRecord = 1 << 30
 	gw := &fakeGateway{}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
@@ -925,7 +926,7 @@ func TestTheRecoveryWaitsBeforeItAsksTheLedger(t *testing.T) {
 	st.open = []store.SendingDelivery{{EventID: "evt_1", Token: "tok_a", Attempts: 1}}
 	gw := &fakeGateway{}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	const settle = 50 * time.Millisecond
 	started := time.Now()
 	if err := service.Recover(t.Context(), st.open, settle); err != nil {
@@ -944,7 +945,7 @@ func TestRecoveryRetriesWhileTheLedgerIsUnreachable(t *testing.T) {
 	st.open = []store.SendingDelivery{{EventID: "evt_1", Token: "tok_a", Attempts: 1}}
 	gw := &fakeGateway{ledgerErr: errLedger}
 
-	service := delivery.New(st, gw, 1, 16, quietLogger())
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
@@ -971,6 +972,343 @@ func TestRecoveryRetriesWhileTheLedgerIsUnreachable(t *testing.T) {
 	case got := <-st.records:
 		t.Errorf("the row was written as %q, want nothing written", got.state)
 	default:
+	}
+}
+
+// fakeMetrics records what the delivery told the metrics.
+type fakeMetrics struct {
+	mu        sync.Mutex
+	pushes    []observability.PushOutcome
+	durations []time.Duration
+	reasons   []observability.RetryReason
+	inFlight  int
+	latency   []time.Duration
+	told      []time.Time
+	wait      []time.Duration
+}
+
+func (f *fakeMetrics) Push(outcome observability.PushOutcome, d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pushes = append(f.pushes, outcome)
+	f.durations = append(f.durations, d)
+}
+
+func (f *fakeMetrics) Retry(reason observability.RetryReason) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reasons = append(f.reasons, reason)
+}
+
+func (f *fakeMetrics) InFlight(delta int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.inFlight += delta
+}
+
+func (f *fakeMetrics) Latency(d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.latency = append(f.latency, d)
+	f.told = append(f.told, time.Now())
+}
+
+func (f *fakeMetrics) Wait(d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.wait = append(f.wait, d)
+}
+
+// counted returns what the metrics were told, without the lock held.
+func (f *fakeMetrics) counted() (pushes []observability.PushOutcome, durations []time.Duration, reasons []observability.RetryReason, inFlight int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.pushes), slices.Clone(f.durations), slices.Clone(f.reasons), f.inFlight
+}
+
+// latencies returns the latencies the metrics were told, without the lock
+// held.
+func (f *fakeMetrics) latencies() []time.Duration {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.latency)
+}
+
+// latencyTimes returns when the metrics were told the latencies, without the
+// lock held.
+func (f *fakeMetrics) latencyTimes() []time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.told)
+}
+
+// waits returns the waits the metrics were told, without the lock held.
+func (f *fakeMetrics) waits() []time.Duration {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.wait)
+}
+
+// The push's outcome reaches the metrics: the one the provider's answer
+// names.
+func TestThePushTellsTheMetricsItsOutcome(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		answer  answer
+		want    observability.PushOutcome
+		expired bool
+	}{
+		{"the provider accepted it", answer{status: http.StatusAccepted}, observability.PushDelivered, false},
+		{"the provider refused the token", answer{status: http.StatusGone}, observability.PushExpired, true},
+		{"the provider rate limited it", answer{status: http.StatusTooManyRequests}, observability.PushRateLimited, false},
+		{"the provider refused the request", answer{status: http.StatusBadRequest}, observability.PushRejected, false},
+		{"the provider failed", answer{status: http.StatusServiceUnavailable}, observability.PushServerError, false},
+		{"the provider did not answer", answer{err: errors.New("the connection broke")}, observability.PushUnknown, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := newFakeStore(claimed("evt_1", "tok_a", 1))
+			gw := &fakeGateway{answers: []answer{tc.answer}}
+			metrics := &fakeMetrics{}
+
+			service := delivery.New(st, gw, metrics, 1, 16, quietLogger())
+			if tc.expired {
+				expire(t, service, st)
+			} else {
+				dispatch(t, service, st)
+			}
+
+			pushes, _, _, _ := metrics.counted()
+			if len(pushes) != 1 {
+				t.Fatalf("pushes = %d, want one", len(pushes))
+			}
+			if pushes[0] != tc.want {
+				t.Errorf("the outcome = %q, want %q", pushes[0], tc.want)
+			}
+		})
+	}
+}
+
+// The push's duration reaches the metrics: the time the provider took, not
+// the time the pair waited.
+func TestThePushTellsTheMetricsItsDuration(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore(claimed("evt_1", "tok_a", 1))
+	// The provider takes its time, so the duration has to cover it.
+	gw := &fakeGateway{answers: []answer{{status: http.StatusAccepted, delay: 5 * time.Millisecond}}}
+	metrics := &fakeMetrics{}
+
+	service := delivery.New(st, gw, metrics, 1, 16, quietLogger())
+	dispatch(t, service, st)
+
+	_, durations, _, _ := metrics.counted()
+	if len(durations) != 1 {
+		t.Fatalf("durations = %d, want one", len(durations))
+	}
+	if durations[0] < 5*time.Millisecond || durations[0] >= waited {
+		t.Errorf("the duration = %v, want the time the provider took, not the %v the pair waited",
+			durations[0], waited)
+	}
+}
+
+// The pair's latency reaches the metrics: the time from the acceptance to
+// the provider's answer.
+func TestTheLatencyReachesTheMetrics(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore(claimed("evt_1", "tok_a", 1))
+	gw := &fakeGateway{answers: []answer{{status: http.StatusAccepted}}}
+	metrics := &fakeMetrics{}
+
+	service := delivery.New(st, gw, metrics, 1, 16, quietLogger())
+	dispatch(t, service, st)
+
+	latencies := metrics.latencies()
+	if len(latencies) != 1 {
+		t.Fatalf("latencies = %d, want one", len(latencies))
+	}
+	if latencies[0] < waited {
+		t.Errorf("the latency = %v, want at least the %v the pair waited", latencies[0], waited)
+	}
+}
+
+// The latency is counted at the provider's answer, not after the row is
+// written: the write is our bookkeeping, not the notification's latency.
+func TestTheLatencyIsCountedBeforeTheRowIsWritten(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore(claimed("evt_1", "tok_a", 1))
+	gw := &fakeGateway{answers: []answer{{status: http.StatusAccepted}}}
+	metrics := &fakeMetrics{}
+
+	service := delivery.New(st, gw, metrics, 1, 16, quietLogger())
+	dispatch(t, service, st)
+
+	told := metrics.latencyTimes()
+	if len(told) != 1 {
+		t.Fatalf("latencies = %d, want one", len(told))
+	}
+	writes := st.writeTimes()
+	if len(writes) != 1 {
+		t.Fatalf("writes = %d, want one", len(writes))
+	}
+	if told[0].After(writes[0]) {
+		t.Errorf("the latency was counted after the row was written")
+	}
+}
+
+// A pair the provider did not take gets no latency: it never landed.
+func TestOnlyALandedPairTellsItsLatency(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore(claimed("evt_1", "tok_a", 1))
+	gw := &fakeGateway{answers: []answer{{err: errors.New("the connection broke")}}}
+	metrics := &fakeMetrics{}
+
+	service := delivery.New(st, gw, metrics, 1, 16, quietLogger())
+	dispatch(t, service, st)
+
+	if latencies := metrics.latencies(); len(latencies) != 0 {
+		t.Errorf("latencies = %d, want none: the pair never landed", len(latencies))
+	}
+}
+
+// The wait reaches the metrics: the time the pair sat in the queue before a
+// worker took it.
+func TestTheWaitReachesTheMetrics(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore(claimed("evt_1", "tok_a", 1))
+	gw := &fakeGateway{answers: []answer{{status: http.StatusAccepted}}}
+	metrics := &fakeMetrics{}
+
+	service := delivery.New(st, gw, metrics, 1, 16, quietLogger())
+	dispatch(t, service, st)
+
+	waits := metrics.waits()
+	if len(waits) != 1 {
+		t.Fatalf("waits = %d, want one", len(waits))
+	}
+	if waits[0] != waited {
+		t.Errorf("the wait = %v, want the %v the pair sat in the queue", waits[0], waited)
+	}
+}
+
+// A pair that is tried again tells no wait: its age carries the earlier
+// attempts.
+func TestOnlyAFirstAttemptTellsTheWait(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore(claimed("evt_1", "tok_a", 2))
+	gw := &fakeGateway{answers: []answer{{status: http.StatusAccepted}}}
+	metrics := &fakeMetrics{}
+
+	service := delivery.New(st, gw, metrics, 1, 16, quietLogger())
+	dispatch(t, service, st)
+
+	if waits := metrics.waits(); len(waits) != 0 {
+		t.Errorf("waits = %d, want none: the pair was tried again", len(waits))
+	}
+}
+
+// The retry reaches the metrics with the reason it was tried again.
+func TestTheRetryTellsTheMetricsItsReason(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		answer answer
+		want   observability.RetryReason
+	}{
+		{"the provider failed", answer{status: http.StatusServiceUnavailable}, observability.RetryServerError},
+		{"the provider rate limited it", answer{status: http.StatusTooManyRequests}, observability.RetryRateLimited},
+		{"the provider did not answer", answer{err: errors.New("the connection broke")}, observability.RetryUnknown},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := newFakeStore(claimed("evt_1", "tok_a", 1))
+			gw := &fakeGateway{answers: []answer{tc.answer}}
+			metrics := &fakeMetrics{}
+
+			service := delivery.New(st, gw, metrics, 1, 16, quietLogger())
+			dispatch(t, service, st)
+
+			_, _, reasons, _ := metrics.counted()
+			if len(reasons) != 1 {
+				t.Fatalf("reasons = %d, want one", len(reasons))
+			}
+			if reasons[0] != tc.want {
+				t.Errorf("the reason = %q, want %q", reasons[0], tc.want)
+			}
+		})
+	}
+}
+
+// Only a retry that was scheduled is counted: a push that is not tried again
+// counts none.
+func TestOnlyAScheduledRetryIsCounted(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		attempts int
+		answer   answer
+	}{
+		{"the provider accepted it", 1, answer{status: http.StatusAccepted}},
+		{"the provider refused the request", 1, answer{status: http.StatusBadRequest}},
+		{"the delivery spent its budget", 10, answer{status: http.StatusServiceUnavailable}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := newFakeStore(claimed("evt_1", "tok_a", tc.attempts))
+			gw := &fakeGateway{answers: []answer{tc.answer}}
+			metrics := &fakeMetrics{}
+
+			service := delivery.New(st, gw, metrics, 1, 16, quietLogger())
+			dispatch(t, service, st)
+
+			_, _, reasons, _ := metrics.counted()
+			if len(reasons) != 0 {
+				t.Errorf("reasons = %d, want none: the push is not tried again", len(reasons))
+			}
+		})
+	}
+}
+
+// The pushes in flight are counted while they are open.
+func TestThePushesInFlightAreCounted(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore(claimed("evt_1", "tok_a", 1))
+	gw := &fakeGateway{answers: []answer{{status: http.StatusAccepted, delay: 50 * time.Millisecond}},
+		started: make(chan struct{}, 1)}
+	metrics := &fakeMetrics{}
+
+	service := delivery.New(st, gw, metrics, 1, 16, quietLogger())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go service.Run(ctx)
+
+	<-gw.started
+	_, _, _, inFlight := metrics.counted()
+	if inFlight != 1 {
+		t.Errorf("in flight = %d, want the one open push", inFlight)
+	}
+
+	nextRecord(t, st)
+	_, _, _, inFlight = metrics.counted()
+	if inFlight != 0 {
+		t.Errorf("in flight = %d, want none once the push is done", inFlight)
+	}
+}
+
+// expire runs the service until it expires the device.
+func expire(t *testing.T, service *delivery.Service, st *fakeStore) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go service.Run(ctx)
+
+	select {
+	case <-st.expired:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the device was not expired")
 	}
 }
 
@@ -1136,7 +1474,7 @@ func TestAConfirmationThatCannotBeWrittenIsAFailure(t *testing.T) {
 	t.Parallel()
 	fake := newFakeStore()
 	fake.confirmErr = errors.New("the database is down")
-	service := delivery.New(fake, &fakeGateway{}, 1, 16, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	service := delivery.New(fake, &fakeGateway{}, &fakeMetrics{}, 1, 16, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 
 	wrote, err := service.Confirm(t.Context(), delivery.Confirmation{
 		EventID:     "evt_1",
@@ -1286,6 +1624,9 @@ func waitForClaims(t *testing.T, st *fakeStore, n int) {
 }
 
 // claimed is a delivery row a worker was handed.
+// waited is how long the fake's claimed rows have waited for a worker.
+const waited = 2 * time.Second
+
 func claimed(eventID, token string, attempts int) store.ClaimedDelivery {
 	return store.ClaimedDelivery{
 		EventID:  eventID,
@@ -1295,6 +1636,7 @@ func claimed(eventID, token string, attempts int) store.ClaimedDelivery {
 		Body:     "Mrs. Hansen, please check immediately",
 		Priority: "high",
 		Platform: "ios",
+		Age:      waited,
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/Farber98/challenge-notifications/internal/deviceregistry"
 	"github.com/Farber98/challenge-notifications/internal/httpapi"
 	"github.com/Farber98/challenge-notifications/internal/ingestion"
+	"github.com/Farber98/challenge-notifications/internal/observability"
 	"github.com/Farber98/challenge-notifications/internal/store"
 )
 
@@ -47,11 +49,15 @@ type fakeIngestion struct {
 	event  store.Event
 	err    error
 	called bool
+	delay  time.Duration
 }
 
 func (f *fakeIngestion) AcceptEvent(ctx context.Context, ev store.Event) (store.AcceptResult, error) {
 	f.called = true
 	f.event = ev
+	if f.delay > 0 {
+		time.Sleep(f.delay)
+	}
 	return store.AcceptResult{}, f.err
 }
 
@@ -85,11 +91,126 @@ func (f *fakeTraces) Trace(ctx context.Context, eventID string) (store.EventTrac
 	return f.trace, nil
 }
 
+// fakeMetrics records what the surface told the metrics, and serves a fixed
+// body for the metrics endpoint.
+type fakeMetrics struct {
+	mu       sync.Mutex
+	method   string
+	route    string
+	status   int
+	duration time.Duration
+	counted  bool
+}
+
+func (f *fakeMetrics) Request(method, route string, status int, d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.method, f.route, f.status, f.duration, f.counted = method, route, status, d, true
+}
+
+func (f *fakeMetrics) Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		_, _ = w.Write([]byte("# a metric\n"))
+	})
+}
+
+// NoTarget, Push, Retry, InFlight, Latency and Wait are the other
+// capabilities' metrics. The surface counts the requests; the delivery and
+// the ingestion do the rest, and their own tests cover them.
+func (f *fakeMetrics) NoTarget() {}
+
+func (f *fakeMetrics) Push(outcome observability.PushOutcome, d time.Duration) {}
+
+func (f *fakeMetrics) Retry(reason observability.RetryReason) {}
+
+func (f *fakeMetrics) InFlight(delta int) {}
+
+func (f *fakeMetrics) Latency(d time.Duration) {}
+
+func (f *fakeMetrics) Wait(d time.Duration) {}
+
 // newServer builds the surface over the given stores, with a fake for the
 // confirmations and the traces.
-func newServer(devices *fakeStore, events *fakeIngestion, log *slog.Logger) *httpapi.Server {
-	return httpapi.New(deviceregistry.New(devices, log), ingestion.New(events, log),
-		&fakeConfirmations{}, &fakeTraces{}, log)
+func newServer(devices *fakeStore, events *fakeIngestion, metrics *fakeMetrics, log *slog.Logger) *httpapi.Server {
+	return httpapi.New(deviceregistry.New(devices, log), ingestion.New(events, metrics, log),
+		&fakeConfirmations{}, &fakeTraces{}, metrics, log)
+}
+
+// The request is counted with its route and its status.
+func TestARequestCountsItsRouteAndStatus(t *testing.T) {
+	t.Parallel()
+	metrics := &fakeMetrics{}
+	server := newServer(&fakeStore{}, &fakeIngestion{}, metrics, quietLogger())
+
+	server.Handler().ServeHTTP(httptest.NewRecorder(),
+		httptest.NewRequest("POST", "/notify",
+			strings.NewReader(`{"event_id":"evt_1","recipient_user_id":"user_1"}`)))
+
+	if !metrics.counted {
+		t.Fatal("the request was not counted")
+	}
+	if metrics.route != "POST /notify" {
+		t.Errorf("route = %q, want %q", metrics.route, "POST /notify")
+	}
+	if metrics.status != http.StatusAccepted {
+		t.Errorf("status = %d, want %d", metrics.status, http.StatusAccepted)
+	}
+}
+
+// The request's duration reaches the metrics, and it covers the work the
+// request did.
+func TestARequestTimesItsDuration(t *testing.T) {
+	t.Parallel()
+	metrics := &fakeMetrics{}
+	events := &fakeIngestion{delay: 5 * time.Millisecond}
+	server := newServer(&fakeStore{}, events, metrics, quietLogger())
+
+	server.Handler().ServeHTTP(httptest.NewRecorder(),
+		httptest.NewRequest("POST", "/notify",
+			strings.NewReader(`{"event_id":"evt_1","recipient_user_id":"user_1"}`)))
+
+	if !metrics.counted {
+		t.Fatal("the request was not counted")
+	}
+	if metrics.duration < 5*time.Millisecond {
+		t.Errorf("the duration = %v, want the time the request took", metrics.duration)
+	}
+}
+
+// A request that matched no route is counted under one route and carries no
+// method, so a client cannot make a new series with each method it sends.
+func TestARequestThatMatchedNoRouteIsCountedWithoutItsMethod(t *testing.T) {
+	t.Parallel()
+	metrics := &fakeMetrics{}
+	server := newServer(&fakeStore{}, &fakeIngestion{}, metrics, quietLogger())
+
+	server.Handler().ServeHTTP(httptest.NewRecorder(),
+		httptest.NewRequest("FOOBAR", "/notify", nil))
+
+	if metrics.route != "unmatched" {
+		t.Errorf("route = %q, want %q", metrics.route, "unmatched")
+	}
+	if metrics.method != "" {
+		t.Errorf("method = %q, want none", metrics.method)
+	}
+}
+
+// The metrics endpoint serves what the metrics serve.
+func TestTheMetricsEndpointServesTheExposition(t *testing.T) {
+	t.Parallel()
+	metrics := &fakeMetrics{}
+	server := newServer(&fakeStore{}, &fakeIngestion{}, metrics, quietLogger())
+
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, httptest.NewRequest("GET", "/metrics", nil))
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusOK)
+	}
+	if !strings.Contains(recorder.Body.String(), "# a metric") {
+		t.Errorf("the body is not the exposition:\n%s", recorder.Body.String())
+	}
 }
 
 // A panicking handler answers 500, and the request still reaches the log.
@@ -97,7 +218,7 @@ func TestAPanickingHandlerAnswers500(t *testing.T) {
 	t.Parallel()
 	var lines bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&lines, nil))
-	server := newServer(&fakeStore{panics: true}, &fakeIngestion{}, logger)
+	server := newServer(&fakeStore{panics: true}, &fakeIngestion{}, &fakeMetrics{}, logger)
 
 	recorder := httptest.NewRecorder()
 	server.Handler().ServeHTTP(recorder,
@@ -120,7 +241,7 @@ func TestRequestLogNamesTheRoute(t *testing.T) {
 	t.Parallel()
 	var lines bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&lines, nil))
-	server := newServer(&fakeStore{}, &fakeIngestion{}, logger)
+	server := newServer(&fakeStore{}, &fakeIngestion{}, &fakeMetrics{}, logger)
 
 	server.Handler().ServeHTTP(httptest.NewRecorder(),
 		httptest.NewRequest("DELETE", "/devices/tok_a", nil))
@@ -146,9 +267,10 @@ func TestAConfirmationThatFailsAnswers202AndLogsTheFailure(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(&lines, nil))
 	server := httpapi.New(
 		deviceregistry.New(&fakeStore{}, logger),
-		ingestion.New(&fakeIngestion{}, logger),
+		ingestion.New(&fakeIngestion{}, &fakeMetrics{}, logger),
 		&fakeConfirmations{err: errors.New("the database is down")},
 		&fakeTraces{},
+		&fakeMetrics{},
 		logger)
 
 	recorder := httptest.NewRecorder()

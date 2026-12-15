@@ -108,7 +108,7 @@ func TestNotifyAnswersInternalErrorWhenTheStoreFails(t *testing.T) {
 	t.Parallel()
 	var lines bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&lines, nil))
-	server := newServer(&fakeStore{}, &fakeIngestion{err: errors.New("the database is down")}, logger)
+	server := newServer(&fakeStore{}, &fakeIngestion{err: errors.New("the database is down")}, &fakeMetrics{}, logger)
 
 	recorder := httptest.NewRecorder()
 	server.Handler().ServeHTTP(recorder,
@@ -131,7 +131,7 @@ const wellFormed = `{"event_id":"evt_1","recipient_user_id":"user_1",` +
 func postNotify(t *testing.T, fake *fakeIngestion, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	logger := quietLogger()
-	server := newServer(&fakeStore{}, fake, logger)
+	server := newServer(&fakeStore{}, fake, &fakeMetrics{}, logger)
 
 	request := httptest.NewRequest("POST", "/notify", strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")

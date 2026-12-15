@@ -195,7 +195,7 @@ func TestTheTraceAgreesWithWhatTheGatewaySaw(t *testing.T) {
 	if _, err := repository.Claim(t.Context(), 10); err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
-	service := delivery.New(repository, ledger, 1, 16, quietLogger())
+	service := delivery.New(repository, ledger, &fakeMetrics{}, 1, 16, quietLogger())
 	open, err := service.Open(t.Context())
 	if err != nil {
 		t.Fatalf("Open: %v", err)

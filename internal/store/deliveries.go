@@ -33,9 +33,12 @@ type SendingDelivery struct {
 	LastStatus int
 }
 
-// ClaimedDelivery is a claimed delivery with what the push needs. The
-// recipient and the position stay in the row: the gate reads them in SQL, and
-// nothing outside the statement needs them.
+// ClaimedDelivery is a claimed delivery with what the push needs, and how long
+// the pair has waited for a worker. The age is the database's own difference,
+// so a metric that counts from it does not compare two clocks.
+//
+// The recipient and the position stay in the row: the gate reads them in SQL,
+// and nothing outside the statement needs them.
 type ClaimedDelivery struct {
 	EventID  string
 	Token    string
@@ -44,6 +47,7 @@ type ClaimedDelivery struct {
 	Body     string
 	Priority string
 	Platform string
+	Age      time.Duration
 }
 
 // DeliveryTrace is a delivery row as the trace of its event reads it.
@@ -89,7 +93,8 @@ func (s *Store) Claim(ctx context.Context, limit int) ([]ClaimedDelivery, error)
 	// the same set: a row is chosen, locked and marked in one go.
 	const query = `
 	WITH eligible AS (
-	    SELECT d.event_id, d.token, e.title, e.body, e.priority, dv.platform
+	    SELECT d.event_id, d.token, e.title, e.body, e.priority, dv.platform,
+	           EXTRACT(EPOCH FROM now() - e.created_at) AS age
 	    FROM deliveries d
 	    JOIN events e ON e.event_id = d.event_id
 	    JOIN devices dv ON dv.token = d.token
@@ -115,7 +120,8 @@ func (s *Store) Claim(ctx context.Context, limit int) ([]ClaimedDelivery, error)
 	FROM eligible
 	WHERE deliveries.event_id = eligible.event_id AND deliveries.token = eligible.token
 	RETURNING deliveries.event_id, deliveries.token, deliveries.attempts,
-	          eligible.title, eligible.body, eligible.priority, eligible.platform;`
+	          eligible.title, eligible.body, eligible.priority, eligible.platform,
+	          eligible.age;`
 
 	rows, err := s.db.QueryContext(ctx, query, limit)
 	if err != nil {
@@ -126,10 +132,12 @@ func (s *Store) Claim(ctx context.Context, limit int) ([]ClaimedDelivery, error)
 	var claimed []ClaimedDelivery
 	for rows.Next() {
 		var c ClaimedDelivery
+		var age float64
 		if err := rows.Scan(&c.EventID, &c.Token, &c.Attempts,
-			&c.Title, &c.Body, &c.Priority, &c.Platform); err != nil {
+			&c.Title, &c.Body, &c.Priority, &c.Platform, &age); err != nil {
 			return nil, err
 		}
+		c.Age = time.Duration(age * float64(time.Second))
 		claimed = append(claimed, c)
 	}
 	if err := rows.Err(); err != nil {
@@ -223,6 +231,34 @@ func (s *Store) Confirm(ctx context.Context, eventID, token string, deliveredAt 
 		return false, err
 	}
 	return affected > 0, nil
+}
+
+// CountOpenDeliveries counts the delivery rows that are still open.
+func (s *Store) CountOpenDeliveries(ctx context.Context) (int, error) {
+	const query = `
+	SELECT count(*) FROM deliveries WHERE state IN ('pending','sending');`
+
+	var open int
+	if err := s.db.QueryRowContext(ctx, query).Scan(&open); err != nil {
+		return 0, err
+	}
+	return open, nil
+}
+
+// OldestOpenDeliveryAge is how long the oldest open delivery row has waited.
+//
+// The age is the database's own difference, so it does not carry the skew
+// between the database's clock and ours.
+func (s *Store) OldestOpenDeliveryAge(ctx context.Context) (time.Duration, error) {
+	const query = `
+	SELECT COALESCE(EXTRACT(EPOCH FROM now() - min(created_at)), 0)
+	FROM deliveries WHERE state IN ('pending','sending');`
+
+	var seconds float64
+	if err := s.db.QueryRowContext(ctx, query).Scan(&seconds); err != nil {
+		return 0, err
+	}
+	return time.Duration(seconds * float64(time.Second)), nil
 }
 
 // ExpireDevice takes a token out of service and ends the deliveries it still

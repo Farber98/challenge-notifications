@@ -26,7 +26,7 @@ func TestARowTheProviderAcceptedIsDeliveredAndNotSentAgain(t *testing.T) {
 	gw := &fakeGateway{attempts: []gateway.Attempt{
 		{EventID: "evt_1", Token: "tok_a", Status: http.StatusAccepted},
 	}}
-	service := delivery.New(repository, gw, 1, 16, quietLogger())
+	service := delivery.New(repository, gw, &fakeMetrics{}, 1, 16, quietLogger())
 
 	open, err := service.Open(ctx)
 	if err != nil {
@@ -58,7 +58,7 @@ func TestARowTheProviderDidNotAcceptReturnsToPending(t *testing.T) {
 	crashed(t, repository, "evt_1", "user_1", "tok_a")
 
 	gw := &fakeGateway{}
-	service := delivery.New(repository, gw, 1, 16, quietLogger())
+	service := delivery.New(repository, gw, &fakeMetrics{}, 1, 16, quietLogger())
 
 	open, err := service.Open(ctx)
 	if err != nil {
@@ -103,7 +103,7 @@ func TestARowWhoseBudgetIsSpentFailsAfterTheCrash(t *testing.T) {
 	}
 
 	gw := &fakeGateway{}
-	service := delivery.New(repository, gw, 1, 16, quietLogger())
+	service := delivery.New(repository, gw, &fakeMetrics{}, 1, 16, quietLogger())
 
 	open, err := service.Open(ctx)
 	if err != nil {
@@ -128,7 +128,7 @@ func TestAPendingRowNeedsNoRecovery(t *testing.T) {
 	accept(t, repository, "evt_1", "user_1")
 
 	gw := &fakeGateway{}
-	service := delivery.New(repository, gw, 1, 16, quietLogger())
+	service := delivery.New(repository, gw, &fakeMetrics{}, 1, 16, quietLogger())
 
 	open, err := service.Open(ctx)
 	if err != nil {
@@ -175,7 +175,7 @@ func TestAResolvedRowStopsBlockingTheNextEvent(t *testing.T) {
 	gw := &fakeGateway{attempts: []gateway.Attempt{
 		{EventID: "evt_1", Token: "tok_a", Status: http.StatusAccepted},
 	}}
-	service := delivery.New(repository, gw, 1, 16, quietLogger())
+	service := delivery.New(repository, gw, &fakeMetrics{}, 1, 16, quietLogger())
 
 	open, err := service.Open(ctx)
 	if err != nil {

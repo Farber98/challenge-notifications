@@ -5,6 +5,7 @@ package store_test
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,6 +13,150 @@ import (
 	"github.com/Farber98/challenge-notifications/internal/store"
 	"github.com/Farber98/challenge-notifications/internal/testdb"
 )
+
+// The depth statement is served by the index of the open rows, and it never
+// scans the whole table: the sampler runs it on its interval.
+func TestTheDepthStatementReadsAnIndexNotTheTable(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
+
+	// The statement the sampler runs, with the plan the engine gives it.
+	const query = `
+	EXPLAIN SELECT count(*) FROM deliveries WHERE state IN ('pending','sending');`
+
+	rows, err := db.QueryContext(t.Context(), query)
+	if err != nil {
+		t.Fatalf("the statement: %v", err)
+	}
+	defer rows.Close()
+
+	var plan []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatalf("reading the plan: %v", err)
+		}
+		plan = append(plan, line)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("the plan: %v", err)
+	}
+	read := strings.Join(plan, "\n")
+
+	if !strings.Contains(read, "ix_deliveries_created_at") {
+		t.Errorf("the plan does not read the index of the open rows:\n%s", read)
+	}
+	if strings.Contains(read, "Seq Scan on deliveries") {
+		t.Errorf("the plan scans the table:\n%s", read)
+	}
+}
+
+// The depth statement counts the open rows: the ones waiting and the ones
+// in flight, and not the ones that are done.
+func TestTheDepthStatementCountsTheOpenRows(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := testdb.New(t)
+	repository := store.New(db)
+
+	mustRegister(t, repository, "user_1", "tok_a")
+	accept(t, repository, event("evt_1", "user_1"))
+	accept(t, repository, event("evt_2", "user_1"))
+	accept(t, repository, event("evt_3", "user_1"))
+	// One row is in flight, one is waiting and one is done.
+	if _, err := db.ExecContext(ctx,
+		`UPDATE deliveries SET state = 'sending' WHERE event_id = 'evt_1'`); err != nil {
+		t.Fatalf("sending the row: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`UPDATE deliveries SET state = 'delivered' WHERE event_id = 'evt_3'`); err != nil {
+		t.Fatalf("closing the row: %v", err)
+	}
+
+	open, err := repository.CountOpenDeliveries(ctx)
+	if err != nil {
+		t.Fatalf("CountOpenDeliveries: %v", err)
+	}
+	if open != 2 {
+		t.Errorf("open = %d, want the two rows that are still open", open)
+	}
+}
+
+// The oldest open row carries its age: the sampler reads it on its interval.
+// Two rows are open, so the age is the older one's and not the newer one's,
+// and a row that is already closed does not count.
+func TestTheOldestOpenRowCarriesItsAge(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := testdb.New(t)
+	repository := store.New(db)
+
+	mustRegister(t, repository, "user_1", "tok_a")
+	mustRegister(t, repository, "user_2", "tok_b")
+	mustRegister(t, repository, "user_3", "tok_c")
+	accept(t, repository, event("evt_1", "user_1"))
+	accept(t, repository, event("evt_2", "user_2"))
+	accept(t, repository, event("evt_3", "user_3"))
+
+	// One open row was accepted five minutes ago, so the age says so.
+	if _, err := db.ExecContext(ctx,
+		`UPDATE deliveries SET created_at = now() - interval '5 minutes'
+		 WHERE event_id = 'evt_1'`); err != nil {
+		t.Fatalf("backdating the row: %v", err)
+	}
+	// A row that landed an hour ago is not open, so it is not the oldest.
+	if _, err := db.ExecContext(ctx,
+		`UPDATE deliveries SET state = 'delivered', created_at = now() - interval '1 hour'
+		 WHERE event_id = 'evt_3'`); err != nil {
+		t.Fatalf("closing the row: %v", err)
+	}
+
+	age, err := repository.OldestOpenDeliveryAge(ctx)
+	if err != nil {
+		t.Fatalf("OldestOpenDeliveryAge: %v", err)
+	}
+	if age < 4*time.Minute || age > 6*time.Minute {
+		t.Errorf("the age = %v, want the five minutes the oldest open row waited", age)
+	}
+}
+
+// The oldest statement is answered by the index of the open rows alone: the
+// index is on the age, so the oldest row is its first entry.
+func TestTheOldestStatementReadsTheIndexNotTheTable(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
+
+	// The statement the sampler runs, with the plan the engine gives it.
+	const query = `
+	EXPLAIN SELECT COALESCE(EXTRACT(EPOCH FROM now() - min(created_at)), 0)
+	FROM deliveries WHERE state IN ('pending','sending');`
+
+	rows, err := db.QueryContext(t.Context(), query)
+	if err != nil {
+		t.Fatalf("the statement: %v", err)
+	}
+	defer rows.Close()
+
+	var plan []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatalf("reading the plan: %v", err)
+		}
+		plan = append(plan, line)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("the plan: %v", err)
+	}
+	read := strings.Join(plan, "\n")
+
+	if !strings.Contains(read, "Index Only Scan using ix_deliveries_created_at") {
+		t.Errorf("the plan does not read the index of the open rows alone:\n%s", read)
+	}
+	if strings.Contains(read, "Seq Scan on deliveries") {
+		t.Errorf("the plan scans the table:\n%s", read)
+	}
+}
 
 // A claimed row is sending, and the claim is what counts the attempt.
 func TestAClaimedRowIsSendingAndCountsTheAttempt(t *testing.T) {
@@ -147,6 +292,37 @@ func TestAClaimedRowCarriesTheEventAndTheDevice(t *testing.T) {
 	}
 	if got.EventID != "evt_1" || got.Token != "tok_a" {
 		t.Errorf("pair = %q and %q, want evt_1 and tok_a", got.EventID, got.Token)
+	}
+}
+
+// A claimed row carries how long the pair has waited: the metrics count from
+// it.
+func TestAClaimedRowCarriesItsAge(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := testdb.New(t)
+	repository := store.New(db)
+
+	mustRegister(t, repository, "user_1", "tok_a")
+	accept(t, repository, event("evt_1", "user_1"))
+	// The event was accepted five minutes ago, so the row's age says so.
+	if _, err := db.ExecContext(ctx,
+		`UPDATE events SET created_at = now() - interval '5 minutes'
+		 WHERE event_id = 'evt_1'`); err != nil {
+		t.Fatalf("backdating the event: %v", err)
+	}
+
+	claimed, err := repository.Claim(ctx, 10)
+	if err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+	if len(claimed) != 1 {
+		t.Fatalf("claimed = %d rows, want the one delivery", len(claimed))
+	}
+
+	age := claimed[0].Age
+	if age < 4*time.Minute || age > 6*time.Minute {
+		t.Errorf("the age = %v, want the five minutes the pair waited", age)
 	}
 }
 

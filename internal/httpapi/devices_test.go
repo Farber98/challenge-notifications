@@ -140,7 +140,7 @@ func TestRegisterDeviceAnswersInternalErrorWhenTheStoreFails(t *testing.T) {
 	t.Parallel()
 	var lines bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&lines, nil))
-	server := newServer(&fakeStore{err: errors.New("the database is down")}, &fakeIngestion{}, logger)
+	server := newServer(&fakeStore{err: errors.New("the database is down")}, &fakeIngestion{}, &fakeMetrics{}, logger)
 
 	recorder := httptest.NewRecorder()
 	server.Handler().ServeHTTP(recorder,
@@ -185,7 +185,7 @@ func TestRemoveDeviceAnswersInternalErrorWhenTheStoreFails(t *testing.T) {
 	t.Parallel()
 	var lines bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&lines, nil))
-	server := newServer(&fakeStore{err: errors.New("the database is down")}, &fakeIngestion{}, logger)
+	server := newServer(&fakeStore{err: errors.New("the database is down")}, &fakeIngestion{}, &fakeMetrics{}, logger)
 
 	recorder := httptest.NewRecorder()
 	server.Handler().ServeHTTP(recorder, httptest.NewRequest("DELETE", "/devices/tok_a", nil))
@@ -202,7 +202,7 @@ func TestRemoveDeviceAnswersInternalErrorWhenTheStoreFails(t *testing.T) {
 func post(t *testing.T, fake *fakeStore, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	logger := quietLogger()
-	server := newServer(fake, &fakeIngestion{}, logger)
+	server := newServer(fake, &fakeIngestion{}, &fakeMetrics{}, logger)
 
 	request := httptest.NewRequest("POST", "/devices", strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
@@ -215,7 +215,7 @@ func post(t *testing.T, fake *fakeStore, body string) *httptest.ResponseRecorder
 func remove(t *testing.T, fake *fakeStore, path string) *httptest.ResponseRecorder {
 	t.Helper()
 	logger := quietLogger()
-	server := newServer(fake, &fakeIngestion{}, logger)
+	server := newServer(fake, &fakeIngestion{}, &fakeMetrics{}, logger)
 
 	request := httptest.NewRequest("DELETE", path, nil)
 	recorder := httptest.NewRecorder()

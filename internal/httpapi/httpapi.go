@@ -46,18 +46,34 @@ type Traces interface {
 	Trace(ctx context.Context, eventID string) (store.EventTrace, error)
 }
 
+// Metrics counts the requests the surface answers and serves the exposition.
+type Metrics interface {
+	Request(method, route string, status int, d time.Duration)
+	Handler() http.Handler
+}
+
 // Server is the HTTP surface.
 type Server struct {
 	devices       Devices
 	events        Events
 	confirmations Confirmations
 	traces        Traces
+	metrics       Metrics
+	exposition    http.Handler
 	log           *slog.Logger
 }
 
 // New builds the server.
-func New(devices Devices, events Events, confirmations Confirmations, traces Traces, log *slog.Logger) *Server {
-	return &Server{devices: devices, events: events, confirmations: confirmations, traces: traces, log: log}
+func New(devices Devices, events Events, confirmations Confirmations, traces Traces, metrics Metrics, log *slog.Logger) *Server {
+	return &Server{
+		devices:       devices,
+		events:        events,
+		confirmations: confirmations,
+		traces:        traces,
+		metrics:       metrics,
+		exposition:    metrics.Handler(),
+		log:           log,
+	}
 }
 
 // Handler returns the router with the routes and the middleware attached.
@@ -68,6 +84,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /devices/{token}", s.removeDevice)
 	mux.HandleFunc("POST "+ConfirmPath, s.confirmDelivery)
 	mux.HandleFunc("GET /events/{event_id}", s.traceEvent)
+	mux.Handle("GET /metrics", s.exposition)
 	// The log sits outside the recoverer, so a panicking request still gets a
 	// line, and the status it shows is the 500 the recoverer answered.
 	return s.accessLog(s.recoverer(mux))
@@ -86,18 +103,26 @@ func (s *Server) recoverer(next http.Handler) http.Handler {
 	})
 }
 
-// accessLog writes one line per request.
+// accessLog writes one line per request and counts it.
 func (s *Server) accessLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(recorder, r)
+		duration := time.Since(started)
 		s.log.InfoContext(r.Context(), "request",
 			"method", r.Method,
 			"route", r.Pattern,
 			"status", recorder.status,
-			"duration_ms", time.Since(started).Milliseconds(),
+			"duration_ms", duration.Milliseconds(),
 		)
+		// A request that matched no route carries no method: the method is
+		// the client's own text, and a new one makes a new series.
+		route, method := r.Pattern, r.Method
+		if route == "" {
+			route, method = "unmatched", ""
+		}
+		s.metrics.Request(method, route, recorder.status, duration)
 	})
 }
 

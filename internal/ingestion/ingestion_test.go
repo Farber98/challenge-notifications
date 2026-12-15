@@ -30,6 +30,15 @@ func (f *fakeStore) AcceptEvent(ctx context.Context, ev store.Event) (store.Acce
 	return f.result, nil
 }
 
+// fakeMetrics counts the events that reached nobody.
+type fakeMetrics struct {
+	noTarget int
+}
+
+func (f *fakeMetrics) NoTarget() {
+	f.noTarget++
+}
+
 // An event with no event id or no recipient is refused, and nothing is
 // written.
 func TestAcceptRequiresAnEventIDAndARecipient(t *testing.T) {
@@ -45,7 +54,7 @@ func TestAcceptRequiresAnEventIDAndARecipient(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := &fakeStore{}
-			service := ingestion.New(fake, quietLogger())
+			service := ingestion.New(fake, &fakeMetrics{}, quietLogger())
 
 			err := service.Accept(t.Context(), store.Event{
 				EventID:         tc.eventID,
@@ -65,7 +74,7 @@ func TestAcceptRequiresAnEventIDAndARecipient(t *testing.T) {
 func TestAcceptKeepsTheHighLane(t *testing.T) {
 	t.Parallel()
 	fake := &fakeStore{}
-	service := ingestion.New(fake, quietLogger())
+	service := ingestion.New(fake, &fakeMetrics{}, quietLogger())
 
 	if err := service.Accept(t.Context(), event(store.PriorityHigh)); err != nil {
 		t.Fatalf("Accept: %v", err)
@@ -91,7 +100,7 @@ func TestAcceptKeepsAKnownPriorityQuietly(t *testing.T) {
 			var lines bytes.Buffer
 			logger := slog.New(slog.NewJSONHandler(&lines, nil))
 			fake := &fakeStore{}
-			service := ingestion.New(fake, logger)
+			service := ingestion.New(fake, &fakeMetrics{}, logger)
 
 			if err := service.Accept(t.Context(), event(tc.priority)); err != nil {
 				t.Fatalf("Accept: %v", err)
@@ -113,7 +122,7 @@ func TestAcceptNormalisesAnUnknownPriority(t *testing.T) {
 	var lines bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&lines, nil))
 	fake := &fakeStore{}
-	service := ingestion.New(fake, logger)
+	service := ingestion.New(fake, &fakeMetrics{}, logger)
 
 	if err := service.Accept(t.Context(), event("urgent")); err != nil {
 		t.Fatalf("Accept: %v", err)
@@ -136,7 +145,7 @@ func TestAcceptReportsAnEventWithNoTarget(t *testing.T) {
 	var lines bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&lines, nil))
 	fake := &fakeStore{result: store.AcceptResult{Stored: true, Targets: 0}}
-	service := ingestion.New(fake, logger)
+	service := ingestion.New(fake, &fakeMetrics{}, logger)
 
 	if err := service.Accept(t.Context(), event(store.PriorityNormal)); err != nil {
 		t.Fatalf("Accept: %v", err)
@@ -165,7 +174,7 @@ func TestAcceptReportsOnlyAnEventThatWasStoredWithNoTarget(t *testing.T) {
 			var lines bytes.Buffer
 			logger := slog.New(slog.NewJSONHandler(&lines, nil))
 			fake := &fakeStore{result: tc.result}
-			service := ingestion.New(fake, logger)
+			service := ingestion.New(fake, &fakeMetrics{}, logger)
 
 			if err := service.Accept(t.Context(), event(store.PriorityNormal)); err != nil {
 				t.Fatalf("Accept: %v", err)
@@ -177,12 +186,28 @@ func TestAcceptReportsOnlyAnEventThatWasStoredWithNoTarget(t *testing.T) {
 	}
 }
 
+// The event that reached nobody is counted, so the operator sees how many of
+// them there are.
+func TestAcceptCountsAnEventWithNoTarget(t *testing.T) {
+	t.Parallel()
+	fake := &fakeStore{result: store.AcceptResult{Stored: true, Targets: 0}}
+	metrics := &fakeMetrics{}
+	service := ingestion.New(fake, metrics, quietLogger())
+
+	if err := service.Accept(t.Context(), event(store.PriorityNormal)); err != nil {
+		t.Fatalf("Accept: %v", err)
+	}
+	if metrics.noTarget != 1 {
+		t.Errorf("no target = %d, want one", metrics.noTarget)
+	}
+}
+
 // The store call carries the ingestion deadline, so a database that stalls
 // cannot hold the request open.
 func TestAcceptGivesTheStoreADeadline(t *testing.T) {
 	t.Parallel()
 	fake := &fakeStore{}
-	service := ingestion.New(fake, quietLogger())
+	service := ingestion.New(fake, &fakeMetrics{}, quietLogger())
 
 	if err := service.Accept(t.Context(), event(store.PriorityNormal)); err != nil {
 		t.Fatalf("Accept: %v", err)

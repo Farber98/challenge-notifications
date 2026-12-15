@@ -9,6 +9,14 @@ import (
 	"time"
 )
 
+// The service runs in UTC, so the log lines carry it.
+func TestTheServiceRunsInUTC(t *testing.T) {
+	t.Parallel()
+	if time.Local != time.UTC {
+		t.Errorf("the local zone = %v, want UTC", time.Local)
+	}
+}
+
 // The server dying is an error the process must report, not a clean stop.
 func TestServeReportsTheErrorTheServerDiedWith(t *testing.T) {
 	t.Parallel()

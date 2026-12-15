@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Farber98/challenge-notifications/internal/gateway"
+	"github.com/Farber98/challenge-notifications/internal/observability"
 	"github.com/Farber98/challenge-notifications/internal/store"
 )
 
@@ -37,6 +38,15 @@ type Confirmation struct {
 	Token       string
 	DeliveredAt time.Time
 	Status      string
+}
+
+// Metrics counts the pushes, the retries, the latency and the wait.
+type Metrics interface {
+	Push(outcome observability.PushOutcome, d time.Duration)
+	Retry(reason observability.RetryReason)
+	InFlight(delta int)
+	Latency(d time.Duration)
+	Wait(d time.Duration)
 }
 
 // StatusDelivered is the status the provider writes when the phone rang.
@@ -64,6 +74,7 @@ const (
 type Service struct {
 	store   Store
 	gateway Gateway
+	metrics Metrics
 	workers int
 	batch   int
 	log     *slog.Logger
@@ -71,8 +82,8 @@ type Service struct {
 
 // New builds the service. The worker count is how many deliveries are in
 // flight at once, and the batch is how many rows a worker takes at a time.
-func New(s Store, g Gateway, workers, batch int, log *slog.Logger) *Service {
-	return &Service{store: s, gateway: g, workers: workers, batch: batch, log: log}
+func New(s Store, g Gateway, metrics Metrics, workers, batch int, log *slog.Logger) *Service {
+	return &Service{store: s, gateway: g, metrics: metrics, workers: workers, batch: batch, log: log}
 }
 
 // Run starts the workers and waits for them.
@@ -175,6 +186,12 @@ func (s *Service) work(ctx context.Context) {
 		}
 		var wg sync.WaitGroup
 		for _, w := range claimed {
+			if w.Attempts == 1 {
+				// The wait: how long the pair sat in the queue before a
+				// worker took it. A pair counts once, at its first attempt:
+				// the wait of a later attempt is the backoff, not the queue.
+				s.metrics.Wait(w.Age)
+			}
 			wg.Go(func() { s.dispatch(ctx, w) })
 		}
 		wg.Wait()
@@ -190,6 +207,7 @@ func (s *Service) dispatch(ctx context.Context, w store.ClaimedDelivery) {
 
 	// The provider's window runs from the push, so the clock starts here.
 	started := time.Now()
+	s.metrics.InFlight(1)
 	res, err := s.gateway.Push(pushCtx, gateway.Push{
 		DeviceToken: w.Token,
 		Platform:    w.Platform,
@@ -198,6 +216,8 @@ func (s *Service) dispatch(ctx context.Context, w store.ClaimedDelivery) {
 		Body:        w.Body,
 		Priority:    w.Priority,
 	})
+	s.metrics.InFlight(-1)
+	answered := time.Since(started)
 
 	// The outcome outlives the worker: a push that was in flight when the
 	// worker stopped still has to write its row, and the write is retried
@@ -207,24 +227,34 @@ func (s *Service) dispatch(ctx context.Context, w store.ClaimedDelivery) {
 	if err == nil && res.Status == http.StatusGone {
 		// A 410 is a device transition, not a row outcome: the token is
 		// dead for every delivery it holds.
+		s.metrics.Push(observability.PushExpired, answered)
 		s.expire(outcome, w)
 		return
 	}
-	state, at := s.classify(w, res, err, started)
+	state, at, pushOutcome := s.classify(w, res, err, started)
+	s.metrics.Push(pushOutcome, answered)
+	if pushOutcome == observability.PushDelivered {
+		// Only a pair the provider took gets a latency: the ones it did not
+		// take are counted by the push counter. The age and the answer come
+		// from two clocks, so the age is the database's own difference and
+		// the answer is the time the provider took.
+		s.metrics.Latency(w.Age + answered)
+	}
 	s.record(outcome, w.EventID, w.Token, state, at, res.Status)
 }
 
-// classify turns one gateway answer into the row's next state and the time it
-// may be claimed again.
-func (s *Service) classify(w store.ClaimedDelivery, res gateway.Result, err error, started time.Time) (store.DeliveryState, time.Time) {
+// classify turns one gateway answer into the row's next state, the time it
+// may be claimed again and the outcome the push counter carries.
+func (s *Service) classify(w store.ClaimedDelivery, res gateway.Result, err error, started time.Time) (store.DeliveryState, time.Time, observability.PushOutcome) {
 	switch {
 	case err != nil:
 		// No answer means the provider may have taken the push, so the pair
 		// waits out the provider's window. A broken connection is not a push
 		// that never left: reading it as one delivers the pair twice.
-		return s.retry(w, res.Status, started.Add(gateway.Window))
+		state, at := s.retry(w, observability.RetryUnknown, res.Status, started.Add(gateway.Window))
+		return state, at, observability.PushUnknown
 	case res.Status == http.StatusAccepted:
-		return store.DeliveryDelivered, time.Now()
+		return store.DeliveryDelivered, time.Now(), observability.PushDelivered
 	case res.Status == http.StatusTooManyRequests:
 		// The gateway's own delay wins: a rate limit comes with the
 		// answer, and our backoff is a guess about a gateway that is
@@ -233,29 +263,36 @@ func (s *Service) classify(w store.ClaimedDelivery, res gateway.Result, err erro
 		if delay <= 0 {
 			delay = backoff(w.Attempts)
 		}
-		return store.DeliveryPending, time.Now().Add(delay)
+		// A rate-limited push waits for the gateway and not for the
+		// budget, so its retry is counted here.
+		s.metrics.Retry(observability.RetryRateLimited)
+		return store.DeliveryPending, time.Now().Add(delay), observability.PushRateLimited
 	case res.Status == http.StatusBadRequest:
 		// A 400 is about the request, so sending it again gets the same
 		// answer. It is our fault, not the gateway's.
 		s.log.Error("the gateway refused the request",
 			"event_id", w.EventID, "token", w.Token, "status", res.Status)
-		return store.DeliveryFailed, time.Now()
+		return store.DeliveryFailed, time.Now(), observability.PushRejected
 	default:
 		// A 5xx, or a status no requirement names, is a retry, and the
 		// budget bounds it.
-		return s.retry(w, res.Status, time.Now().Add(backoff(w.Attempts)))
+		state, at := s.retry(w, observability.RetryServerError, res.Status, time.Now().Add(backoff(w.Attempts)))
+		return state, at, observability.PushServerError
 	}
 }
 
 // retry schedules the next attempt for a given time, or fails the delivery
 // when the budget is spent.
-func (s *Service) retry(w store.ClaimedDelivery, status int, at time.Time) (store.DeliveryState, time.Time) {
+func (s *Service) retry(w store.ClaimedDelivery, reason observability.RetryReason, status int, at time.Time) (store.DeliveryState, time.Time) {
 	if w.Attempts >= retryBudget {
 		// The notification is lost: nothing picks a failed row up again.
 		s.log.Error("a delivery ran out of attempts",
 			"event_id", w.EventID, "token", w.Token, "status", status)
 		return store.DeliveryFailed, time.Now()
 	}
+	// The attempt is counted when it is scheduled: a delivery that ran out
+	// of attempts is never tried again.
+	s.metrics.Retry(reason)
 	return store.DeliveryPending, at
 }
 

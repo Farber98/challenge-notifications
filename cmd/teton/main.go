@@ -21,8 +21,15 @@ import (
 	"github.com/Farber98/challenge-notifications/internal/gateway"
 	"github.com/Farber98/challenge-notifications/internal/httpapi"
 	"github.com/Farber98/challenge-notifications/internal/ingestion"
+	"github.com/Farber98/challenge-notifications/internal/observability"
 	"github.com/Farber98/challenge-notifications/internal/store"
 )
+
+// The service runs in UTC, so the log lines carry it and nothing has to
+// convert them.
+func init() {
+	time.Local = time.UTC
+}
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -66,8 +73,12 @@ func run(logger *slog.Logger) error {
 	ingestStore := store.New(ingestDB)
 	deliveryStore := store.New(deliveryDB)
 
+	// The metrics are one registry, and the client brings the runtime and
+	// the pool collectors with it.
+	metrics := observability.New(ingestDB, deliveryDB, logger)
+
 	devices := deviceregistry.New(ingestStore, logger)
-	events := ingestion.New(ingestStore, logger)
+	events := ingestion.New(ingestStore, metrics, logger)
 	// The provider calls back on the base the operator gave us, and the
 	// path of the endpoint is the surface's own.
 	callbackURL := cfg.CallbackURL + httpapi.ConfirmPath
@@ -76,7 +87,7 @@ func run(logger *slog.Logger) error {
 		Timeout:     gateway.Timeout,
 		CallbackURL: callbackURL,
 	})
-	deliveries := delivery.New(deliveryStore, client, cfg.DeliveryWorkers, cfg.DeliveryBatch, logger)
+	deliveries := delivery.New(deliveryStore, client, metrics, cfg.DeliveryWorkers, cfg.DeliveryBatch, logger)
 
 	// The rows a crash left open are read before the workers claim, so a
 	// row a live worker holds is never taken for one. They are resolved
@@ -101,16 +112,19 @@ func run(logger *slog.Logger) error {
 			logger.Error("resolving the deliveries a crash left open", "error", err)
 		}
 	})
+	// The depth of the queue is read on the ingest pool: it is the pool with
+	// the headroom, and the delivery pool is busy with the claims exactly
+	// when a backlog is real. It stops with the workers.
+	workers.Go(func() { metrics.SampleQueue(workerCtx, ingestStore, observability.SampleInterval) })
 	defer func() {
 		stopWorkers()
 		workers.Wait()
 	}()
 
-	// The trace reads on the ingest pool: it is the pool with the headroom,
-	// and the one a notify waits for.
+	// The trace reads on the ingest pool, the pool the notify path uses.
 	server := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           httpapi.New(devices, events, deliveries, ingestStore, logger).Handler(),
+		Handler:           httpapi.New(devices, events, deliveries, ingestStore, metrics, logger).Handler(),
 		ReadTimeout:       15 * time.Second,
 		ReadHeaderTimeout: 5 * time.Second,
 		WriteTimeout:      15 * time.Second,

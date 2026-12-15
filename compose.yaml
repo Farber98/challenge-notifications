@@ -19,6 +19,10 @@ services:
       POSTGRES_USER: teton
       POSTGRES_PASSWORD: teton
       POSTGRES_DB: teton
+      # The database runs in UTC like the service, so a row's moment reads the
+      # same in psql as it does in the log lines. Without this the zone is the
+      # image's default, and the image follows the container's TZ.
+      TZ: UTC
     ports:
       - "127.0.0.1:${TETON_DB_PORT:-5432}:5432"
     volumes:

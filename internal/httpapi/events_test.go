@@ -22,9 +22,10 @@ func TestTheTraceHandsTheEventIdToTheStoreUnchanged(t *testing.T) {
 	logger := quietLogger()
 	server := httpapi.New(
 		deviceregistry.New(&fakeStore{}, logger),
-		ingestion.New(&fakeIngestion{}, logger),
+		ingestion.New(&fakeIngestion{}, &fakeMetrics{}, logger),
 		&fakeConfirmations{},
 		traces,
+		&fakeMetrics{},
 		logger)
 
 	server.Handler().ServeHTTP(httptest.NewRecorder(),
@@ -43,9 +44,10 @@ func TestTheTraceCarriesADeadline(t *testing.T) {
 	logger := quietLogger()
 	server := httpapi.New(
 		deviceregistry.New(&fakeStore{}, logger),
-		ingestion.New(&fakeIngestion{}, logger),
+		ingestion.New(&fakeIngestion{}, &fakeMetrics{}, logger),
 		&fakeConfirmations{},
 		traces,
+		&fakeMetrics{},
 		logger)
 
 	server.Handler().ServeHTTP(httptest.NewRecorder(),
@@ -69,9 +71,10 @@ func TestATraceThatFailsAnswers500(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(&lines, nil))
 	server := httpapi.New(
 		deviceregistry.New(&fakeStore{}, logger),
-		ingestion.New(&fakeIngestion{}, logger),
+		ingestion.New(&fakeIngestion{}, &fakeMetrics{}, logger),
 		&fakeConfirmations{},
 		&fakeTraces{err: errors.New("the database is down")},
+		&fakeMetrics{},
 		logger)
 
 	recorder := httptest.NewRecorder()

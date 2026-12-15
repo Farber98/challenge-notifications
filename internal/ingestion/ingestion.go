@@ -25,15 +25,21 @@ type Store interface {
 	AcceptEvent(ctx context.Context, ev store.Event) (store.AcceptResult, error)
 }
 
+// Metrics counts the events that reached nobody.
+type Metrics interface {
+	NoTarget()
+}
+
 // Service owns the rules for accepting an event.
 type Service struct {
-	store Store
-	log   *slog.Logger
+	store   Store
+	metrics Metrics
+	log     *slog.Logger
 }
 
 // New builds the service.
-func New(events Store, log *slog.Logger) *Service {
-	return &Service{store: events, log: log}
+func New(events Store, metrics Metrics, log *slog.Logger) *Service {
+	return &Service{store: events, metrics: metrics, log: log}
 }
 
 // Accept stores an event and its target set.
@@ -55,6 +61,7 @@ func (s *Service) Accept(ctx context.Context, event store.Event) error {
 	// Nobody holds a device for the recipient: that is a fact about the
 	// world, not an error.
 	if result.Stored && result.Targets == 0 {
+		s.metrics.NoTarget()
 		s.log.WarnContext(ctx, "event with no target",
 			"event_id", event.EventID,
 			"recipient_user_id", event.RecipientUserID)
