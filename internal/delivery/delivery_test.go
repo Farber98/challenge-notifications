@@ -119,6 +119,66 @@ func TestTheWorkerKeepsClaimingAfterAnEmptyClaim(t *testing.T) {
 	}
 }
 
+// A worker waits for its batch before it claims again: the barrier is what
+// bounds the pushes in flight.
+func TestAWorkerWaitsForItsBatchBeforeItClaimsAgain(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore(claimed("evt_1", "tok_a", 1))
+	release := make(chan struct{})
+	gw := &fakeGateway{release: release}
+
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go service.Run(ctx)
+
+	waitForPushes(t, gw, 1)
+	// The push is under way and unanswered, so the worker cannot claim again.
+	time.Sleep(150 * time.Millisecond)
+	if count := st.claimCount(); count != 1 {
+		t.Errorf("the worker claimed %d times while its push was in flight, want one", count)
+	}
+	close(release)
+}
+
+// The rows of a batch go out at the same time: the batch is how many pushes
+// one worker holds open.
+func TestTheBatchGoesOutTogether(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore(claimed("evt_1", "tok_a", 1), claimed("evt_2", "tok_b", 1))
+	release := make(chan struct{})
+	gw := &fakeGateway{release: release}
+
+	service := delivery.New(st, gw, &fakeMetrics{}, 1, 16, quietLogger())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go service.Run(ctx)
+
+	// Both pushes are under way before either one is answered: a batch that
+	// went out one row at a time would hold the second until the first
+	// landed.
+	waitForPushes(t, gw, 2)
+	close(release)
+}
+
+// The service runs the worker count it was given: the workers are the
+// in-flight ceiling.
+func TestTheServiceRunsTheWorkerCountItWasGiven(t *testing.T) {
+	t.Parallel()
+	st := newFakeStore(claimed("evt_1", "tok_a", 1), claimed("evt_2", "tok_b", 1), claimed("evt_3", "tok_c", 1))
+	release := make(chan struct{})
+	gw := &fakeGateway{release: release}
+
+	service := delivery.New(st, gw, &fakeMetrics{}, 3, 1, quietLogger())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go service.Run(ctx)
+
+	// The batch is one row, so each worker takes a row of its own.
+	waitForPushes(t, gw, 3)
+	close(release)
+}
+
 // The retry delay doubles with each attempt and stops at the cap.
 func TestTheRetryDelayDoublesAndStopsAtTheCap(t *testing.T) {
 	t.Parallel()
@@ -1719,21 +1779,26 @@ type fakeGateway struct {
 	asked     time.Time
 	asks      int
 	started   chan struct{}
+	// release holds a push open, so the test can watch the service while the
+	// push is under way.
+	release chan struct{}
 }
 
 func (f *fakeGateway) Push(ctx context.Context, p gateway.Push) (gateway.Result, error) {
 	f.mu.Lock()
 	f.sent = append(f.sent, p)
-	if len(f.answers) == 0 {
-		f.mu.Unlock()
-		f.signalStarted()
-		return gateway.Result{Status: http.StatusAccepted}, nil
+	// An empty list of answers accepts the push.
+	a := answer{status: http.StatusAccepted}
+	if len(f.answers) > 0 {
+		a = f.answers[0]
+		f.answers = f.answers[1:]
 	}
-	a := f.answers[0]
-	f.answers = f.answers[1:]
 	f.mu.Unlock()
 	f.signalStarted()
 
+	if err := f.wait(ctx); err != nil {
+		return gateway.Result{}, err
+	}
 	if a.delay > 0 {
 		time.Sleep(a.delay)
 	}
@@ -1741,6 +1806,19 @@ func (f *fakeGateway) Push(ctx context.Context, p gateway.Push) (gateway.Result,
 		return gateway.Result{}, err
 	}
 	return gateway.Result{Status: a.status, RetryAfter: a.retry}, a.err
+}
+
+// wait holds the push open until the gate is released.
+func (f *fakeGateway) wait(ctx context.Context) error {
+	if f.release == nil {
+		return nil
+	}
+	select {
+	case <-f.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // signalStarted says the push is under way.
@@ -1797,6 +1875,18 @@ func waitForClaims(t *testing.T, st *fakeStore, n int) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("the store was asked for work %d times, want %d", st.claimCount(), n)
+}
+
+// waitForPushes waits until the gateway has taken that many pushes.
+func waitForPushes(t *testing.T, gw *fakeGateway, n int) {
+	t.Helper()
+	for range 200 {
+		if len(gw.pushes()) >= n {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("the pushes under way = %d, want %d", len(gw.pushes()), n)
 }
 
 // claimed is a delivery row a worker was handed.

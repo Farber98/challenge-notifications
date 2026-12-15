@@ -994,6 +994,40 @@ func TestA410EndsEveryDeliveryTheTokenHolds(t *testing.T) {
 	}
 }
 
+// An expiry that fails is whole: the device stays in service and its
+// deliveries stay pending.
+func TestAnExpiryThatFailsIsWhole(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := testdb.New(t)
+	repository := store.New(db)
+
+	mustRegister(t, repository, "user_1", "tok_a")
+	accept(t, repository, event("evt_1", "user_1"))
+
+	// The constraint makes the device update fail, so the expiry stops at the
+	// end and the transaction has to roll the expired deliveries back.
+	if _, err := db.ExecContext(ctx,
+		`ALTER TABLE devices ADD CONSTRAINT no_removed CHECK (state <> 'removed')`); err != nil {
+		t.Fatalf("adding the constraint: %v", err)
+	}
+
+	if err := repository.ExpireDevice(ctx, "evt_1", "tok_a"); err == nil {
+		t.Fatal("ExpireDevice returned no error, want the constraint's")
+	}
+
+	var state string
+	if err := db.QueryRowContext(ctx, `SELECT state FROM devices WHERE token = $1`, "tok_a").Scan(&state); err != nil {
+		t.Fatalf("reading the device back: %v", err)
+	}
+	if state != string(store.DeviceActive) {
+		t.Errorf("device state = %q, want %q", state, store.DeviceActive)
+	}
+	if row := readDelivery(t, db, "evt_1", "tok_a"); row.state != string(store.DeliveryPending) {
+		t.Errorf("state = %q, want %q", row.state, store.DeliveryPending)
+	}
+}
+
 // The attempt that got the 410 keeps the status the provider answered with.
 func TestTheAttemptThatGotThe410RecordsTheStatus(t *testing.T) {
 	t.Parallel()

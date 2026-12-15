@@ -127,6 +127,29 @@ func TestTheDepthKeepsItsValueWhenTheReadFails(t *testing.T) {
 	}
 }
 
+// The sampler stops when the context ends.
+func TestTheSamplerStopsWhenTheContextEnds(t *testing.T) {
+	t.Parallel()
+	m := observability.New(nil, nil, quietLogger())
+	store := &fakeQueueStore{open: 3, called: make(chan struct{}, 1)}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		m.SampleQueue(ctx, store, time.Millisecond)
+		close(done)
+	}()
+
+	waitForRead(t, store)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the sampler did not stop when the context ended")
+	}
+}
+
 // waitForRead waits for the sampler's first read.
 func waitForRead(t *testing.T, store *fakeQueueStore) {
 	t.Helper()
