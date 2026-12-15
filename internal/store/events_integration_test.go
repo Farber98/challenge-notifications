@@ -3,6 +3,7 @@
 package store_test
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"sync"
@@ -356,6 +357,33 @@ func positionOf(t *testing.T, db *sql.DB, eventID string) int64 {
 		t.Fatalf("the deliveries of %s = %d, want 1", eventID, len(rows))
 	}
 	return rows[0].position
+}
+
+// An event whose transaction cannot begin is refused, and no event and no
+// delivery row is written: the context is cancelled, so the transaction never
+// starts.
+func TestAnEventWhoseTransactionCannotBeginIsRefused(t *testing.T) {
+	t.Parallel()
+	db := testdb.New(t)
+	devices := store.New(db)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if _, err := devices.AcceptEvent(ctx, event("evt_1", "user_1")); err == nil {
+		t.Fatal("AcceptEvent returned no error, want the cancelled context's")
+	}
+	var events int
+	if err := db.QueryRowContext(t.Context(),
+		`SELECT count(*) FROM events WHERE event_id = $1`, "evt_1").Scan(&events); err != nil {
+		t.Fatalf("counting the events: %v", err)
+	}
+	if events != 0 {
+		t.Errorf("events = %d, want none", events)
+	}
+	if rows := deliveryRows(t, db, "evt_1"); len(rows) != 0 {
+		t.Errorf("deliveries = %d, want none", len(rows))
+	}
 }
 
 // event is an event the ingestion accepts. The priority is one the table's check

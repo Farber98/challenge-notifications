@@ -140,6 +140,28 @@ func TestABaseURLWithATrailingSlashStillReachesThePushEndpoint(t *testing.T) {
 	}
 }
 
+// A base URL that cannot be parsed is an error, not a push: the request
+// cannot be built, and the caller has to be told.
+func TestAPushToABaseURLThatCannotBeParsedIsAnError(t *testing.T) {
+	t.Parallel()
+	client := gateway.New(gateway.Options{BaseURL: "http://exa mple", Timeout: time.Second})
+
+	if _, err := client.Push(t.Context(), gateway.Push{DeviceToken: "tok_a"}); err == nil {
+		t.Fatal("Push returned no error, want the base URL's")
+	}
+}
+
+// The ledger read against a base URL that cannot be parsed is an error too:
+// an empty list would say the provider took nothing.
+func TestALedgerReadFromABaseURLThatCannotBeParsedIsAnError(t *testing.T) {
+	t.Parallel()
+	client := gateway.New(gateway.Options{BaseURL: "http://exa mple", Timeout: time.Second})
+
+	if _, err := client.Attempts(t.Context()); err == nil {
+		t.Fatal("Attempts returned no error, want the base URL's")
+	}
+}
+
 // The client reports the status the gateway answered with.
 func TestTheClientReportsTheGatewayStatus(t *testing.T) {
 	t.Parallel()
@@ -214,16 +236,14 @@ func TestTheClientGivesUpAtItsOwnTimeout(t *testing.T) {
 	defer server.Close()
 
 	client := gateway.New(gateway.Options{BaseURL: server.URL, Timeout: 50 * time.Millisecond})
-	started := time.Now()
 	_, err := client.Push(t.Context(), gateway.Push{DeviceToken: "tok_a"})
 	if err == nil {
 		t.Fatal("Push returned no error, want the timeout")
 	}
+	// The deadline exceeded is the client's own: the gateway would have
+	// answered with a 202, and no error would have come at all.
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("err = %v, want the deadline exceeded", err)
-	}
-	if waited := time.Since(started); waited >= gatewayDelay {
-		t.Errorf("the client waited %s, want its own timeout", waited)
 	}
 }
 

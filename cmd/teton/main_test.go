@@ -3,8 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -47,6 +50,29 @@ func TestServeReturnsNothingWhenTheContextEnds(t *testing.T) {
 
 	if err := serve(ctx, server, listener); err != nil {
 		t.Errorf("serve() = %v, want nil", err)
+	}
+}
+
+// A configuration the service cannot use is refused: run returns the error,
+// and it names the setting that is wrong.
+func TestRunStopsOnAConfigurationItCannotUse(t *testing.T) {
+	// The environment is read here, so the test does not run in parallel:
+	// t.Setenv panics under t.Parallel().
+	t.Setenv("LISTEN_ADDR", ":8080")
+	t.Setenv("GATEWAY_URL", "http://localhost:9000")
+	t.Setenv("CALLBACK_URL", "http://localhost:8080")
+	t.Setenv("DELIVERY_WORKERS", "16")
+	t.Setenv("DELIVERY_BATCH", "16")
+	t.Setenv("INGEST_POOL_SIZE", "32")
+	t.Setenv("DELIVERY_POOL_SIZE", "32")
+	t.Setenv("DATABASE_URL", "")
+
+	err := run(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err == nil {
+		t.Fatal("run returned no error, want the configuration's")
+	}
+	if !strings.Contains(err.Error(), "DATABASE_URL") {
+		t.Errorf("err = %v, want it to name DATABASE_URL", err)
 	}
 }
 

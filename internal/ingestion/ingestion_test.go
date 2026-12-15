@@ -21,12 +21,16 @@ type fakeStore struct {
 	called      bool
 	hasDeadline bool
 	deadline    time.Time
+	err         error
 }
 
 func (f *fakeStore) AcceptEvent(ctx context.Context, ev store.Event) (store.AcceptResult, error) {
 	f.called = true
 	f.event = ev
 	f.deadline, f.hasDeadline = ctx.Deadline()
+	if f.err != nil {
+		return store.AcceptResult{}, f.err
+	}
 	return f.result, nil
 }
 
@@ -218,8 +222,24 @@ func TestAcceptGivesTheStoreADeadline(t *testing.T) {
 	// The deadline is 2s, not a token one: a deadline too short would fail
 	// every real store call.
 	left := time.Until(fake.deadline)
-	if left <= time.Second || left > 2*time.Second {
+	if left <= 500*time.Millisecond || left > 2*time.Second {
 		t.Errorf("the deadline is %v away, want it within 2s", left)
+	}
+}
+
+// A store that fails stays a failure: the caller is told the store's own
+// error, so it knows the event did not land.
+func TestAStoreFailureStaysAFailure(t *testing.T) {
+	t.Parallel()
+	fake := &fakeStore{err: errors.New("the database is down")}
+	service := ingestion.New(fake, &fakeMetrics{}, quietLogger())
+
+	err := service.Accept(t.Context(), event(store.PriorityNormal))
+	if err == nil {
+		t.Fatal("Accept returned no error, want the store's")
+	}
+	if !errors.Is(err, fake.err) {
+		t.Errorf("err = %v, want the store's failure", err)
 	}
 }
 

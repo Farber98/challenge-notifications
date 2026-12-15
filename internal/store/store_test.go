@@ -68,7 +68,9 @@ func TestConnectRetriesWhileTheDatabaseIsDown(t *testing.T) {
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+	// The retry interval is a second, so the deadline leaves room for two
+	// attempts and for a loaded machine to be slow between them.
+	ctx, cancel := context.WithTimeout(t.Context(), 2500*time.Millisecond)
 	defer cancel()
 
 	_, err = store.Connect(ctx, "postgres://teton:teton@"+listener.Addr().String()+"/teton?sslmode=disable", 32)

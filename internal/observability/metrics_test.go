@@ -1,6 +1,7 @@
 package observability_test
 
 import (
+	"database/sql"
 	"io"
 	"log/slog"
 	"net/http"
@@ -10,8 +11,34 @@ import (
 	"testing"
 	"time"
 
+	_ "github.com/jackc/pgx/v5/stdlib"
+
 	"github.com/Farber98/challenge-notifications/internal/observability"
 )
+
+// The pools' statistics reach the exposition, so an operator sees the
+// pool's state where the rest of the service's state is.
+func TestThePoolsStatisticsReachTheExposition(t *testing.T) {
+	t.Parallel()
+	// The pool is never dialled: the collector reads the pool's own
+	// counters, not the database.
+	db, err := sql.Open("pgx", "postgres://teton:teton@localhost:5432/teton?sslmode=disable")
+	if err != nil {
+		t.Fatalf("opening the pool: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	db.SetMaxOpenConns(8)
+
+	m := observability.New(db, db, quietLogger())
+
+	body := exposition(t, m)
+	if got := value(t, body, `go_sql_max_open_connections{db_name="ingest"}`); got != 8 {
+		t.Errorf("the ingest pool's ceiling = %v, want 8", got)
+	}
+	if got := value(t, body, `go_sql_max_open_connections{db_name="delivery"}`); got != 8 {
+		t.Errorf("the delivery pool's ceiling = %v, want 8", got)
+	}
+}
 
 // The request's counter rises, with the route and the status as the labels.
 func TestTheRequestCounterRises(t *testing.T) {
