@@ -14,8 +14,9 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
 // connectTimeout is how long we wait for the database to come up.
@@ -36,13 +37,40 @@ func New(db *sql.DB) *Store {
 //
 // maxOpen is the pool's ceiling, not an alloc. It opens connections on demand.
 func Connect(ctx context.Context, dsn string, maxOpen int) (*sql.DB, error) {
+	return connect(ctx, dsn, maxOpen, nil)
+}
+
+// ConnectDelivery opens the pool the claim runs on.
+//
+// The pool's connections are told never to plan a nested loop.
+//
+// The claim must not be planned by the table's statistics. They are a
+// picture of the table, refreshed now and then, and a table whose queue has
+// drained has a picture that says nothing is waiting. A burst lands before
+// the picture is refreshed, so Postgres plans the claim as if the queue were
+// still empty, and the plan it picks checks every waiting delivery against
+// every waiting delivery. That does not finish inside the claim's deadline.
+func ConnectDelivery(ctx context.Context, dsn string, maxOpen int) (*sql.DB, error) {
+	return connect(ctx, dsn, maxOpen, func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, "SET enable_nestloop = off")
+		return err
+	})
+}
+
+// connect opens the pool and runs afterConnect on every new connection.
+func connect(ctx context.Context, dsn string, maxOpen int, afterConnect func(context.Context, *pgx.Conn) error) (*sql.DB, error) {
 	if maxOpen < 1 {
 		return nil, fmt.Errorf("the pool size must be at least 1, got %d", maxOpen)
 	}
-	db, err := sql.Open("pgx", dsn)
+	config, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		return nil, err
 	}
+	var opts []stdlib.OptionOpenDB
+	if afterConnect != nil {
+		opts = append(opts, stdlib.OptionAfterConnect(afterConnect))
+	}
+	db := stdlib.OpenDB(*config, opts...)
 	db.SetMaxOpenConns(maxOpen)
 	db.SetMaxIdleConns(maxOpen)
 	db.SetConnMaxLifetime(30 * time.Minute)

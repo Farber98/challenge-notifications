@@ -22,6 +22,27 @@ import (
 // New gives the test its own database, migrated and empty.
 func New(t *testing.T) *sql.DB {
 	t.Helper()
+	db := open(t, func(dsn string) (*sql.DB, error) {
+		return sql.Open("pgx", dsn)
+	})
+	migrate(t, db)
+	return db
+}
+
+// NewDelivery gives the test its own database and a pool that plans the
+// claim without nested loops, the way the service's delivery pool does.
+func NewDelivery(t *testing.T) *sql.DB {
+	t.Helper()
+	db := open(t, func(dsn string) (*sql.DB, error) {
+		return store.ConnectDelivery(t.Context(), dsn, 32)
+	})
+	migrate(t, db)
+	return db
+}
+
+// open creates the database and hands back a pool that reaches it.
+func open(t *testing.T, connect func(dsn string) (*sql.DB, error)) *sql.DB {
+	t.Helper()
 	ctx := context.Background()
 	// The fixture keeps its own context: the test's context is cancelled
 	// before the cleanup that drops the database runs, and a cancelled
@@ -43,18 +64,23 @@ func New(t *testing.T) *sql.DB {
 		}
 	})
 
-	db, err := sql.Open("pgx", URL(t, name))
+	db, err := connect(URL(t, name))
 	if err != nil {
 		t.Fatalf("opening the test database: %v", err)
 	}
 	// Cleanups run last in, first out, so the pool closes before the drop:
 	// Postgres refuses to drop a database that still has connections.
 	t.Cleanup(func() { db.Close() })
+	return db
+}
 
+// migrate builds the schema the tests write against.
+func migrate(t *testing.T, db *sql.DB) {
+	t.Helper()
+	ctx := context.Background()
 	if err := store.Migrate(ctx, db); err != nil {
 		t.Fatalf("migrating the test database: %v", err)
 	}
-	return db
 }
 
 // Exec runs a statement in the test's own database. The statement is the

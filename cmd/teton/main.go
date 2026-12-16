@@ -59,7 +59,7 @@ func run(logger *slog.Logger) error {
 	}
 	defer ingestDB.Close()
 
-	deliveryDB, err := store.Connect(ctx, cfg.DatabaseURL, cfg.DeliveryPoolSize)
+	deliveryDB, err := store.ConnectDelivery(ctx, cfg.DatabaseURL, cfg.DeliveryPoolSize)
 	if err != nil {
 		return err
 	}

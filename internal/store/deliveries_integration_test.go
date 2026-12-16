@@ -708,6 +708,47 @@ func TestARowWhoseTimeHasNotPassedIsNotClaimed(t *testing.T) {
 	}
 }
 
+// A claim still returns its rows when the statistics say nothing is waiting.
+// The delivery pool's connections are told never to plan it that way, so the
+// claim's plan cannot be decided by a stale picture.
+func TestTheClaimDoesNotDependOnTheTablesStatistics(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := testdb.NewDelivery(t)
+	repository := store.New(db)
+
+	// Every delivery here is done, and the statistics say so.
+	testdb.Exec(t, db, `ALTER TABLE deliveries SET (autovacuum_enabled = false)`)
+	testdb.Exec(t, db, `INSERT INTO devices (token, user_id, platform, state)
+		SELECT 'tok_' || g, 'user_' || g, 'ios', 'active' FROM generate_series(1, 10000) g`)
+	testdb.Exec(t, db, `INSERT INTO events (event_id, recipient_user_id, title, body, priority, occurred_at, created_at)
+		SELECT 'evt_' || g, 'user_' || g, 't', 'b', 'normal', '2026-01-01', now() FROM generate_series(1, 10000) g`)
+	testdb.Exec(t, db, `INSERT INTO deliveries (event_id, token, recipient_user_id, position, state, attempts, next_attempt_at)
+		SELECT e.event_id, d.token, e.recipient_user_id, 1, 'delivered', 1, now()
+		FROM events e JOIN devices d ON d.user_id = e.recipient_user_id`)
+	testdb.Exec(t, db, `ANALYZE deliveries`)
+
+	// A burst of waiting deliveries the statistics have not seen.
+	testdb.Exec(t, db, `INSERT INTO events (event_id, recipient_user_id, title, body, priority, occurred_at, created_at)
+		SELECT 'evt_p_' || g, 'user_' || g, 't', 'b', 'normal', '2026-01-01', now() FROM generate_series(1, 10000) g`)
+	testdb.Exec(t, db, `INSERT INTO deliveries (event_id, token, recipient_user_id, position, state, attempts, next_attempt_at)
+		SELECT e.event_id, d.token, e.recipient_user_id, 2, 'pending', 0, now() - interval '1 minute'
+		FROM events e JOIN devices d ON d.user_id = e.recipient_user_id
+		WHERE e.event_id LIKE 'evt_p_%'`)
+
+	// The claim's own deadline.
+	claim, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	claimed, err := repository.Claim(claim, 16)
+	if err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+	if len(claimed) != 16 {
+		t.Fatalf("claimed = %d rows, want 16", len(claimed))
+	}
+}
+
 // A record writes the state, the status and the next attempt it was given.
 func TestARecordWritesTheStateTheStatusAndTheNextAttempt(t *testing.T) {
 	t.Parallel()
