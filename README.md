@@ -114,14 +114,17 @@ Python 3.10+ and Go 1.26. No pip dependencies.
 
 ```bash
 make up          # the database, the mock gateway and the service
-make devices     # the devices the harness needs
+make devices     # the harness's users' devices - skip if your harness registers its own
 make baseline    # the harness in eval/, and its scorecard
 ```
 
 The service delivers to the devices registered through `POST /devices` and
-never invents a token. The harness in `eval/` registers none, so `make devices`
-registers the 500 users' devices once. It is also the reference for the shape:
-if your harness registers its own, skip it.
+never invents a token. The harness in `eval/` names its users `user_0001` to
+`user_0500` (`load_harness/submit.py` picks one at random per event) and
+registers no device, so `make devices` pre-registers one to three devices for
+each of them, the same every run. It is also the reference for the shape: if
+your harness registers its own, skip the step above, or every event fans out to
+both token sets.
 
 The measured run, the choices and the tradeoffs are in
 [SUBMISSION.md](SUBMISSION.md).
@@ -137,6 +140,26 @@ GATEWAY_ENV="FAIL_5XX_RATE=0.3 DROP_RATE=0.1" make up
 The knobs are in [mock_gateway/README.md](mock_gateway/README.md).
 
 Point eval at your own service with `make smoke SERVICE_URL=http://localhost:9090`.
+
+## Seeing what happened
+
+```bash
+# every counter and histogram the service keeps
+curl -s http://localhost:8080/metrics
+
+# one event, and every push it made
+curl -s http://localhost:8080/events/evt_abc123
+```
+
+`GET /metrics` is the Prometheus exposition format, not JSON, and it carries
+every counter and histogram: the requests, the pushes by outcome, the retries by
+reason, the queue depth, the oldest open row, the latency of a pair, the wait
+before a worker took it, the events that reached nobody, and the Go runtime and
+the pools.
+
+`GET /events/{event_id}` answers with the event and one entry per device: the
+state (`pending`, `sending`, `delivered`, `expired`, `failed`), the attempts,
+the provider's last status and when it was delivered.
 
 ## What we are explicitly **not** looking for
 

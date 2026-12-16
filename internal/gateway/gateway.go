@@ -194,10 +194,11 @@ func (c *Client) Attempts(ctx context.Context) ([]Attempt, error) {
 	// The body is read whole, so the connection goes back to the pool: a
 	// ledger read that fails must not cost a connection.
 	//
-	// the memory the read costs is the size of the mock provider's log.
-	// The provider clears its log when it restarts, so it holds the attempts
-	// since then. Upgrade to a read that streams the log and keeps only the
-	// pairs the caller asks for, if logs are kept across restarts.
+	// shortcut: the read loads the provider's whole log into memory, and the
+	// log grows with the run. The provider clears it when it restarts, so it
+	// holds one run's attempts. Upgrade to a read that streams the log and
+	// keeps only the pairs the caller asks for, if logs are kept across
+	// restarts.
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err

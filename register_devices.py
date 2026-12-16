@@ -8,8 +8,9 @@ or copy the shape into your own harness.
 
     python3 register_devices.py [--target http://localhost:8080] [--users 500]
 
-The plan is the same every run, so a number measured against it can be
-measured again.
+The users are the ones the load harness names: user_0001 to user_0500, one
+picked at random per event (load_harness/submit.py). The plan is the same every
+run, so a number measured against it can be measured again.
 """
 
 import argparse
@@ -83,7 +84,7 @@ def main():
     registered, failed = register_devices(args.target, plan)
     devices = sum(len(tokens) for _, tokens in plan)
     print(f"registered {registered} of {devices} devices for {len(plan)} users "
-          f"at {args.target}")
+          f"({plan[0][0]} to {plan[-1][0]}) at {args.target}")
     if failed:
         print(f"{failed} registrations did not answer 2xx", file=sys.stderr)
         sys.exit(1)
