@@ -1,7 +1,7 @@
 name: CI
 
-# Three jobs, all independent: the static checks, the gates the developer
-# runs, and the image the grader runs. None needs another's toolchain.
+# Four jobs: lint and vulnerabilities, build and tests, the image, and one
+# event that reaches the gateway.
 
 on:
   push:
@@ -10,6 +10,11 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  # A newer push makes the older run pointless.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   static:
@@ -41,10 +46,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
+      fail-fast: false
       matrix:
-        # The floor is what goose requires and what the code uses; the second
-        # is the version the image ships.
-        go: ['1.26.0', '1.26.12']
+        # The first is the minimum required. 
+        # The second is the version the image ships.
+        # The third is the current stable.
+        go: ['1.26.0', '1.26.12', '1.27.5']
     steps:
       - uses: actions/checkout@v7
 
@@ -91,3 +98,67 @@ jobs:
         run: |
           docker stop teton
           test "$(docker inspect --format '{{.State.ExitCode}}' teton)" = "0"
+
+  e2e:
+    name: one event reaches the gateway
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12'
+
+      - run: docker compose up -d --wait db
+
+      # The provider's failures are turned off: this job proves the happy path.
+      - name: the mock gateway
+        run: |
+          FAIL_5XX_RATE=0 DROP_RATE=0 TOKEN_EXPIRY_RATE=0 LATENCY_MAX_MS=0 \
+            nohup python3 mock_gateway/server.py > gateway.log 2>&1 &
+
+      - run: make build
+
+      - name: the service
+        run: |
+          DATABASE_URL=postgres://teton:teton@localhost:5432/teton?sslmode=disable \
+          GATEWAY_URL=http://localhost:9000 CALLBACK_URL=http://localhost:8080 \
+            nohup ./bin/teton > service.log 2>&1 &
+
+      # The event has to arrive once: the row says it was delivered and the
+      # attempt was counted once, and the provider's log says one push.
+      - name: one event, one delivery
+        run: |
+          for _ in $(seq 30); do
+            if curl -sf -o /dev/null http://localhost:8080/metrics; then
+              break
+            fi
+            sleep 1
+          done
+          event="evt_ci_$RANDOM"
+          curl -sf -X POST -H 'Content-Type: application/json' \
+            -d '{"user_id":"ci","token":"tok_ci"}' http://localhost:8080/devices
+          now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          curl -sf -X POST -H 'Content-Type: application/json' \
+            -d "{\"event_id\":\"$event\",\"recipient_user_id\":\"ci\",\"title\":\"ci\",\"body\":\"ci\",\"priority\":\"normal\",\"occurred_at\":\"$now\"}" \
+            http://localhost:8080/notify
+          row=""
+          for _ in $(seq 30); do
+            row=$(docker compose exec -T db psql -U teton -d teton -tAc \
+              "SELECT state || ' ' || attempts FROM deliveries WHERE event_id = '$event'")
+            if [ "$row" = "delivered 1" ]; then
+              break
+            fi
+            sleep 0.5
+          done
+          echo "the row says: $row"
+          if [ "$row" != "delivered 1" ]; then
+            cat service.log
+            exit 1
+          fi
+          pushes=$(curl -s http://localhost:9000/_stats | python3 -c "import json,sys; a=json.load(sys.stdin)['attempts']; print(len([x for x in a if x.get('event_id') == '$event']))")
+          echo "the provider saw $pushes pushes"
+          if [ "$pushes" != "1" ]; then
+            exit 1
+          fi
