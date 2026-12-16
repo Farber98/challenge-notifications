@@ -15,5 +15,6 @@ build/
 .env.local
 challenge-notifications/
 /bin/
+.run/
 docs/
 scripts/

@@ -94,38 +94,47 @@ We will also **read your code**. A solution that passes the harness but is unrea
 
 ```
 .
-├── README.md          - this file
-├── SUBMISSION.md      - fill this in with your submission
-├── Makefile           - convenience targets (see `make help`)
-├── mock_gateway/      - the push gateway simulator (read its README)
-├── load_harness/      - submits N events to your /notify endpoint
-├── eval/              - scenario runner + scorecard
-└── example_solution/  - a deliberately-bad stub service so you can see
-                         the API contract end-to-end. Replace with yours.
+├── README.md           - this file
+├── SUBMISSION.md       - the writeup: the choices, the tradeoffs, the measured run
+├── Makefile            - convenience targets (see `make help`)
+├── cmd/teton/          - the service
+├── internal/           - the service's packages
+├── register_devices.py - registers the devices the harness needs
+├── compose.yaml        - Postgres
+├── Dockerfile          - the service as an image
+├── mock_gateway/       - the push gateway simulator (read its README)
+├── load_harness/       - submits N events to your /notify endpoint
+├── eval/               - scenario runner + scorecard
+└── example_solution/   - the challenge's stub, kept for the API contract
 ```
 
 ## Quickstart
 
-Python 3.10+. No pip dependencies.
+Python 3.10+ and Go 1.26. No pip dependencies.
 
 ```bash
-# Terminal 1: start the gateway
-make gateway
-
-# Terminal 2: start the example stub service (replace with your own later)
-make example
-
-# Terminal 3: run the smoke scenario
-make smoke
+make up          # the database, the mock gateway and the service
+make devices     # the devices the harness needs
+make baseline    # the harness in eval/, and its scorecard
 ```
 
-The smoke run takes ~20 seconds and prints a scorecard. The example stub will score badly on delivery rate and duplicates — that's the point. Beat it.
+The service delivers to the devices registered through `POST /devices` and
+never invents a token. The harness in `eval/` registers none, so `make devices`
+registers the 500 users' devices once. It is also the reference for the shape:
+if your harness registers its own, skip it.
 
-Bigger scenarios: `make baseline`, `make burst`, `make adversarial`. For adversarial, restart the gateway with the high-failure profile first:
+The measured run, the choices and the tradeoffs are in
+[SUBMISSION.md](SUBMISSION.md).
+
+Bigger scenarios: `make baseline`, `make burst`, `make adversarial`. The
+adversarial scenario brings the stack up with the gateway's failure knobs, so
+it is one command. For any other profile, give the knobs to `make up`:
 
 ```bash
-FAIL_5XX_RATE=0.3 DROP_RATE=0.1 make gateway
+GATEWAY_ENV="FAIL_5XX_RATE=0.3 DROP_RATE=0.1" make up
 ```
+
+The knobs are in [mock_gateway/README.md](mock_gateway/README.md).
 
 Point eval at your own service with `make smoke SERVICE_URL=http://localhost:9090`.
 
