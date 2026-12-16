@@ -11,6 +11,8 @@ linters:
     - containedctx
     - contextcheck
     - forcetypeassert
+    - recvcheck
+    - ireturn
   exclusions:
     presets:
       - std-error-handling
