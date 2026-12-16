@@ -24,24 +24,7 @@ func TestTheDepthStatementReadsAnIndexNotTheTable(t *testing.T) {
 	const query = `
 	EXPLAIN SELECT count(*) FROM deliveries WHERE state IN ('pending','sending');`
 
-	rows, err := db.QueryContext(t.Context(), query)
-	if err != nil {
-		t.Fatalf("the statement: %v", err)
-	}
-	defer rows.Close()
-
-	var plan []string
-	for rows.Next() {
-		var line string
-		if err := rows.Scan(&line); err != nil {
-			t.Fatalf("reading the plan: %v", err)
-		}
-		plan = append(plan, line)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("the plan: %v", err)
-	}
-	read := strings.Join(plan, "\n")
+	read := readPlan(t, db, query)
 
 	if !strings.Contains(read, "ix_deliveries_created_at") {
 		t.Errorf("the plan does not read the index of the open rows:\n%s", read)
@@ -131,24 +114,7 @@ func TestTheOldestStatementReadsTheIndexNotTheTable(t *testing.T) {
 	EXPLAIN SELECT COALESCE(EXTRACT(EPOCH FROM now() - min(created_at)), 0)
 	FROM deliveries WHERE state IN ('pending','sending');`
 
-	rows, err := db.QueryContext(t.Context(), query)
-	if err != nil {
-		t.Fatalf("the statement: %v", err)
-	}
-	defer rows.Close()
-
-	var plan []string
-	for rows.Next() {
-		var line string
-		if err := rows.Scan(&line); err != nil {
-			t.Fatalf("reading the plan: %v", err)
-		}
-		plan = append(plan, line)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("the plan: %v", err)
-	}
-	read := strings.Join(plan, "\n")
+	read := readPlan(t, db, query)
 
 	if !strings.Contains(read, "Index Only Scan using ix_deliveries_created_at") {
 		t.Errorf("the plan does not read the index of the open rows alone:\n%s", read)
@@ -1351,4 +1317,28 @@ func pinCreatedAt(t *testing.T, db *sql.DB, eventID string, when time.Time) {
 		`UPDATE events SET created_at = $2 WHERE event_id = $1`, eventID, when); err != nil {
 		t.Fatalf("pinning the arrival: %v", err)
 	}
+}
+
+// readPlan reads the plan the engine gives a statement, so a test can say
+// what the statement reads.
+func readPlan(t *testing.T, db *sql.DB, query string) string {
+	t.Helper()
+	rows, err := db.QueryContext(t.Context(), query)
+	if err != nil {
+		t.Fatalf("the statement: %v", err)
+	}
+	defer rows.Close()
+
+	var lines []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatalf("reading the plan: %v", err)
+		}
+		lines = append(lines, line)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("the plan: %v", err)
+	}
+	return strings.Join(lines, "\n")
 }
