@@ -148,7 +148,7 @@ one to three devices each), once the queue drains:
 
 The evidence for these numbers is in `.run/`, described above under Running it.
 
-**Note:** We changed `eval/run.py` in two places:
+**Note:** We changed [`eval/run.py`](https://github.com/Farber98/challenge-notifications/commit/302bbb0daf233dede0934288d53e33c5d659d7f9) in two places:
 - the delivery rate leaves out the pairs whose token the provider expired,
 because that device is gone and the event can never reach it ([a rule in the
 challenge](https://github.com/Teton-ai/careers-challenge-notifications/blob/be3daba56b6f02e969b27da2462dc11e162a3e7b/README.md?plain=1#L73)
