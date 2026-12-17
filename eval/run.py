@@ -4,8 +4,9 @@ Eval runner for the notifications challenge.
 Runs the load harness against your /notify endpoint, then queries the
 mock gateway's /_stats and computes a scorecard:
 
-    delivery_rate  : (unique event_id, token pairs with at least one 202) / (unique pairs attempted by gateway)
-                     measured against tokens that never became expired during the run
+    delivery_rate  : (unique event_id, token pairs with at least one 202) / (unique pairs attempted by gateway,
+                     less the pairs whose token the provider expired: that device is gone and the event can
+                     never reach it)
     duplicate_rate : number of (event_id, token) pairs delivered more than once / unique pairs
     ordering       : count of ordering violations per recipient_user_id
     p50/p95/p99    : end-to-end latency from gateway-receive to gateway-delivered
@@ -59,6 +60,7 @@ def fetch_stats() -> dict:
 
 def score(stats: dict) -> dict:
     attempts = stats.get("attempts", [])
+    expired = set(stats.get("expired_tokens", []))
     # (event_id, token) -> list of (status, received_at, delivered_at)
     pairs: dict = {}
     for a in attempts:
@@ -69,6 +71,12 @@ def score(stats: dict) -> dict:
                        if any(h["status"] == 202 for h in hits)}
     duplicate_pairs = {k for k, hits in pairs.items()
                        if sum(1 for h in hits if h["status"] == 202) > 1}
+
+    # A token the provider expired is a permanent loss: the device is gone and
+    # the event will never reach it.
+    expired_pairs = {k for k in pairs
+                     if k[1] in expired and k not in delivered_pairs}
+    measured = set(pairs) - expired_pairs
 
     latencies = []
     for hits in pairs.values():
@@ -83,9 +91,11 @@ def score(stats: dict) -> dict:
     return {
         "total_attempts":      len(attempts),
         "unique_pairs":        len(pairs),
+        "expired_pairs":       len(expired_pairs),
+        "measured_pairs":      len(measured),
         "delivered_pairs":     len(delivered_pairs),
         "duplicate_pairs":     len(duplicate_pairs),
-        "delivery_rate":       len(delivered_pairs) / max(len(pairs), 1),
+        "delivery_rate":       len(delivered_pairs) / max(len(measured), 1),
         "duplicate_rate":      len(duplicate_pairs) / max(len(pairs), 1),
         "delivery_p50_ms":     pct(0.5) * 1000,
         "delivery_p95_ms":     pct(0.95) * 1000,
@@ -129,9 +139,11 @@ def main():
 
     print(f"Running '{args.scenario}' against {args.target}")
     print(f"  events={spec['events']}  rps={spec['rps']}  users={spec['users']}")
-    if args.scenario == "adversarial":
-        print("  Reminder: restart the gateway with FAIL_5XX_RATE=0.3 DROP_RATE=0.1")
-        print("            for the full adversarial profile.")
+    # The adversarial reminder is commented out: make scenario already starts
+    # the gateway with those knobs, and make adversarial prints its own.
+    # if args.scenario == "adversarial":
+    #     print("  Reminder: restart the gateway with FAIL_5XX_RATE=0.3 DROP_RATE=0.1")
+    #     print("            for the full adversarial profile.")
 
     reset_gateway()
 
