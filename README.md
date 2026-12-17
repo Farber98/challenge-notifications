@@ -1,193 +1,194 @@
-# Teton Challenge, Robust Mobile Notifications
+# Robust mobile notifications
 
-> **No prior experience required. The solution is the signal.**
-> Every submission gets feedback within 7 days. → `info@teton.ai`
+A notification service for care homes. It takes an event, fans it out to the
+recipient's devices, and delivers each one exactly once, in order, even when
+the push provider misbehaves.
 
----
+The writeup is in [SUBMISSION.md](SUBMISSION.md): some of the choices we made,
+the tradeoffs, and the measured run. The challenge's own brief is in
+[CHALLENGE.md](CHALLENGE.md).
 
-At Teton we run AI in care homes that watches for things that matter, a resident getting out of bed, a fall, a change in breathing. When something happens, a nurse's phone has to know. Quickly. Once.
-
-The phone ringing is the moment we earn trust. Drop the notification and we miss the fall. Send it twice and we cry wolf. Send it late and we may as well not have sent it.
-
-**This challenge is about building the part of our system that does that, and making it actually robust, not just "works on a good day".**
-
-## The problem
-
-Build a notification service. It accepts an incoming `notify(event)` request and is responsible for delivering that event to one or more user devices via a (mocked) push gateway that behaves like the real ones do, APNs, FCM, web push.
-
-Sounds easy. Until the gateway returns 429. Or the token expired three weeks ago and nobody told you. Or your worker died holding the message in memory. Or the upstream service retried because it didn't see your ack, and now the nurse's phone has rung twice for the same fall at 3am.
-
-## What you build
-
-A service (any language, any stack) that exposes:
-
-```
-POST /notify
-{
-  "event_id": "evt_abc123",
-  "recipient_user_id": "user_42",
-  "title": "Fall detected, Room 14",
-  "body": "Mrs. Hansen, please check immediately",
-  "priority": "high",       // high | normal
-  "occurred_at": "2026-05-23T18:53:49Z"
-}
-```
-
-A user has 1..N device tokens. You can manage them however you like:
-
-```
-POST   /devices    {user_id, token, platform}
-DELETE /devices/{token}
-```
-
-We provide a **mock gateway** (HTTP server in this repo, single binary or Docker) that simulates real-world push behavior:
-
-- Random 5xx responses (~5%)
-- 429 rate limits with `Retry-After`
-- Random tail latency (p99 several seconds)
-- Token expiry → returns `410 Gone`; your job is to invalidate
-- Occasional outright drops (no response within 30s)
-- Per-device delivery confirmation via a callback you register
-
-## What "robust" means here
-
-The bar, these are not nice-to-haves:
-
-1. **Every event is delivered at least once** to every valid device within **5 seconds p95** of `notify` returning 2xx, even with the gateway misbehaving as above.
-2. **No event is delivered twice** to the same device, even if `/notify` is retried by an upstream caller with the same `event_id`.
-3. **Per-recipient ordering is preserved.** If event A arrives before event B for the same user, A is delivered first to all of that user's devices.
-4. **Expired tokens are detected and removed**, automatically, without dropping the event.
-5. **Worker crashes don't drop in-flight events.** If you kill -9 the process mid-delivery, every event still gets delivered after restart.
-6. **High-priority events bypass low-priority queue depth.** A fall notification can't sit behind 10,000 marketing pings.
-7. **You have observability**, you can answer "what happened to event_id X?" in under 30 seconds, with no live debugging.
-
-## What we evaluate
-
-We will run our own grading harness against your service. It:
-
-- Submits **10,000 events** across **500 simulated users**, each with 1-3 devices, at variable rates including bursts.
-- Configures the mock gateway to fail at the rates above plus an adversarial mode with 30% gateway failure.
-- Retries some `notify` calls with the same `event_id` (testing your dedup).
-- Hard-kills your service mid-run and brings it back up.
-- Measures:
-  - **Delivery rate** (must be 100% modulo permanently-expired tokens)
-  - **Duplicate rate** (must be 0)
-  - **Ordering violations per user** (must be 0)
-  - **Latency** p50, p95, p99 from `notify` to delivery
-  - **Recovery behavior** after crash
-
-We will also **read your code**. A solution that passes the harness but is unreadable, or relies on a single magic library that does it all for you, scores lower than a clean, well-reasoned solution that's a few percentage points worse on a metric.
-
-## Scoring (out of 100)
-
-| Category | Points |
-|---|---|
-| Correctness (no drops, no dupes, ordering) | 35 |
-| Robustness under failure (gateway flakiness, crash recovery) | 25 |
-| Latency under load | 15 |
-| Code quality and design clarity | 15 |
-| Observability (logs, metrics, traceability) | 10 |
-
-**Pass bar:** 75. Below that, we won't reply with a yes, but we'll always reply.
-
-## What's in this repo
+## Project layout
 
 ```
 .
-├── README.md           - this file
+├── README.md           - this file: how the service works
 ├── SUBMISSION.md       - the writeup: the choices, the tradeoffs, the measured run
+├── CHALLENGE.md        - the challenge's brief, as it came
 ├── Makefile            - convenience targets (see `make help`)
-├── cmd/teton/          - the service
-├── internal/           - the service's packages
+├── cmd/teton/          - main: config, pools, migrations, wiring, signals
+├── internal/
+│   ├── httpapi/        - HTTP edge: routes, decode, status codes
+│   ├── ingestion/      - accept an event, map priority, place in order
+│   ├── deviceregistry/ - register and remove device tokens
+│   ├── delivery/       - claim rows, push, classify answers, retry, confirm
+│   ├── gateway/        - the push provider client and its attempt log
+│   ├── store/          - every SQL statement, schema, migrations
+│   ├── observability/  - metrics, gauges, sampler
+│   ├── config/         - environment variables to typed config
+│   └── testdb/         - throwaway Postgres for integration tests
 ├── register_devices.py - registers the devices the harness needs
 ├── compose.yaml        - Postgres
 ├── Dockerfile          - the service as an image
+├── diagrams/           - sequence and state diagrams per capability
 ├── mock_gateway/       - the push gateway simulator (read its README)
 ├── load_harness/       - submits N events to your /notify endpoint
 ├── eval/               - scenario runner + scorecard
-└── example_solution/   - the challenge's stub, kept for the API contract
+└── example_solution/   - the challenge's stub, for the API contract
 ```
 
-## Quickstart
+Packages are cut by capability, and dependencies point one way: `httpapi` calls
+`ingestion`, `deviceregistry` and `delivery`; those reach SQL only through
+`store`, each declaring the interface it needs; `delivery` calls `gateway`;
+`cmd/teton` wires them together.
 
-Python 3.10+ and Go 1.26. No pip dependencies.
+## Running it
 
-```bash
-make up          # the database, the mock gateway and the service
-make devices     # the harness's users' devices - skip if your harness registers its own
-make baseline    # the harness in eval/, and its scorecard
+See [Running it](SUBMISSION.md#running-it) in SUBMISSION.md for the commands,
+and [Reported metrics](SUBMISSION.md#reported-metrics) for the numbers they
+produce.
+
+## How it works
+
+```mermaid
+flowchart LR
+    upstream["Upstream"] -->|"POST /notify"| api["HTTP API"]
+    api -->|"one transaction"| db[("Postgres")]
+    db -->|"claim: SKIP LOCKED"| workers["Workers"]
+    workers -->|"POST /push"| gw["Push gateway"]
+    gw -->|"delivery confirmation"| api
 ```
 
-The service delivers to the devices registered through `POST /devices` and
-never invents a token. The harness in `eval/` names its users `user_0001` to
-`user_0500` (`load_harness/submit.py` picks one at random per event) and
-registers no device, so `make devices` pre-registers one to three devices for
-each of them, the same every run. It is also the reference for the shape: if
-your harness registers its own, skip the step above, or every event fans out to
-both token sets.
+`POST /notify` accepts events in one transaction, through `ingestion` and
+`store`: it writes the event, takes the recipient's devices as they are at
+that moment (so the set is frozen), and it asks for the event's place in that
+recipient's order. Then it writes one delivery row per (event, device) pair.
+All of it is durable before the service answers 202.
 
-The measured run, the choices and the tradeoffs are in
-[SUBMISSION.md](SUBMISSION.md).
+### Where the deduplication and ordering live
 
-Bigger scenarios: `make baseline`, `make burst`, `make adversarial`. The
-adversarial scenario brings the stack up with the gateway's failure knobs, so
-it is one command. For any other profile, give the knobs to `make up`:
+- `deliveries` has a primary key on `(event_id, token)`, so a retry cannot
+  write a second row. The schema is what holds the duplicate rate at 0.
 
-```bash
-GATEWAY_ENV="FAIL_5XX_RATE=0.3 DROP_RATE=0.1" make up
+- `events` has a primary key on `event_id`, so a repeated `/notify` is the same
+  event: one row, one fan-out, one place in the order.
+
+- Every delivery row carries the event's place in its recipient's order, and
+  the claim hands a worker only the rows whose earlier events for that
+  recipient are finished. Priority orders the rows that pass the gate; it never
+  jumps a recipient's earlier open events. The gate is a `NOT EXISTS` inside
+  the claim's own statement, so two workers cannot disagree about it.
+
+- The claim takes its rows with `FOR UPDATE SKIP LOCKED`, so workers take
+  different rows and never the same one, and the order is total: priority
+  first, then arrival (when the event was accepted), then position, then token.
+
+
+```mermaid
+erDiagram
+    devices }o--o{ events : "user_id = recipient_user_id, by string"
+    devices ||--o{ deliveries : "token, by string"
+    events ||--o{ deliveries : "event_id, foreign key"
+    recipient_positions ||--o{ events : "recipient_user_id, by string"
+    recipient_positions ||--o{ deliveries : "recipient_user_id, by string"
 ```
 
-The knobs are in [mock_gateway/README.md](mock_gateway/README.md).
+### The workers and the claim
 
-Point eval at your own service with `make smoke SERVICE_URL=http://localhost:9090`.
+A worker takes a batch of rows and pushes them, one push per (event, device)
+pair, and the provider's answer decides what the row does next. The devices of
+one event run in parallel, and so do events for different recipients; a
+recipient's events go out one at a time, which is the ordering promise. The
+claim is bounded and runs on its own pool, so a busy delivery path cannot take
+the connections the ingest path needs for its 2 s deadline.
 
-## Seeing what happened
+```mermaid
+flowchart TD
+    cand["a delivery row"] --> st{"state is pending?"}
+    st -->|"no"| skip["not eligible"]
+    st -->|"yes"| due{"next_attempt_at has passed?"}
+    due -->|"no"| skip
+    due -->|"yes"| bar{"every earlier position<br/>for this recipient terminal?"}
+    bar -->|"no"| skip
+    bar -->|"yes"| ord["order by priority, arrival, position, token"]
+    ord --> claim["claim: sending, attempts + 1"]
+```
+
+### What the provider answers
+
+A delivery row is one event aimed at one device, and it moves like this:
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending
+    pending --> sending: claimed
+    pending --> cancelled: device removed
+    pending --> delivered: the provider confirmed it
+    sending --> delivered: 202, or the provider confirmed it
+    sending --> expired: 410
+    sending --> failed: 400, or the budget is spent
+    sending --> pending: retry scheduled
+    sending --> delivered: recovery, the ledger says accepted
+    sending --> pending: recovery, the ledger says not accepted
+    delivered --> [*]
+    expired --> [*]
+    failed --> [*]
+    cancelled --> [*]
+```
+
+`delivered`, `expired`, `failed` and `cancelled` are terminal, and a terminal
+row releases the recipient's gate, so the next event for that recipient is not
+held behind it.
+
+| Provider response | What we do |
+|---|---|
+| 202 | the row is `delivered` |
+| 410 Gone | the device goes out of service and its deliveries end `expired`; the event still reaches the user's other devices |
+| 429 | wait the provider's `Retry-After`, then retry |
+| 500, 503 | back off, then retry |
+| 400 | the request is wrong, so the row fails and is not tried again |
+| no answer | the pair waits the provider's window before it is tried again, because the provider may have taken it |
+
+### Some corner cases
+
+- **A device.** A removal answers 204 whatever it found: it cancels the pending
+  deliveries for that token and leaves the in-flight one alone, because an
+  attempt at the gateway cannot be rolled back.
+
+- **A crash.** The rows a worker held are `sending` when the process dies. The
+  next start reads them before any worker claims them, waits the provider's
+  window and reads the provider's attempt log: a pair the provider took is
+  `delivered`, the rest go back to `pending`, or `failed` if their attempts
+  were spent.
+
+> For a closer look at each capability, [diagrams/](diagrams/) holds sequence
+> and state diagrams for the device registry, event ingestion and delivery.
+
+## The endpoints
+
+| Method | Path | What it does |
+|---|---|---|
+| `POST` | `/notify` | take an event, fan it out to that recipient's devices, answer 202 |
+| `POST` | `/devices` | register a token for a user, answer 201; idempotent for the same user, 409 for another |
+| `DELETE` | `/devices/{token}` | take a device out of service; 204 whatever the device was |
+| `POST` | `/devices/confirm` | the provider's delivery confirmation for one pair; a delivered status marks the pair delivered, and the answer is 202 |
+| `GET` | `/events/{event_id}` | what happened to one event, and every push it made |
+| `GET` | `/metrics` | the counters, gauges and histograms |
+
+## Observability
+
+`GET /metrics` answers in the Prometheus exposition format, so it is text
+rather than JSON. It carries, among others, the requests, the pushes by
+outcome, the retries by reason, the queue (its depth and the oldest open row),
+and the time a pair takes from acceptance to the provider's answer.
+
+`GET /events/{event_id}` answers with the event and one entry per device: its
+state, attempts, the provider's last status and when it was delivered.
 
 ```bash
-# every counter and histogram the service keeps
+# every counter, gauge and histogram the service keeps
 curl -s http://localhost:8080/metrics
 
-# one event, and every push it made
+# one event from a run, and every push it made
 curl -s http://localhost:8080/events/evt_abc123
 ```
-
-`GET /metrics` is the Prometheus exposition format, not JSON, and it carries
-every counter and histogram: the requests, the pushes by outcome, the retries by
-reason, the queue depth, the oldest open row, the latency of a pair, the wait
-before a worker took it, the events that reached nobody, and the Go runtime and
-the pools.
-
-`GET /events/{event_id}` answers with the event and one entry per device: the
-state (`pending`, `sending`, `delivered`, `expired`, `failed`), the attempts,
-the provider's last status and when it was delivered.
-
-## What we are explicitly **not** looking for
-
-- A 50-page architecture document.
-- A clever framework choice. Use what you know.
-- A UI. There is no UI.
-- Marketing-grade README in your submission. Just a few sentences on the choices that mattered.
-
-## What to send us
-
-Email **info@teton.ai** with subject **`Solution: Robust mobile notifications`** and:
-
-1. A link to your fork (public) or a tarball.
-2. A short writeup, under 400 words, covering:
-   - Stack choice and why.
-   - The two or three hardest tradeoffs you made.
-   - What you would do next if you had another week.
-3. Instructions to run your service against `mock_gateway/`.
-4. Your **CV** (attached), plus **LinkedIn** and **GitHub** links so we can put the work in context.
-
-**We reply with feedback within 7 days, every submission, no exceptions.** If your work hits the bar, the next step is a conversation with engineers.
-
-## Notes
-
-- Time: most strong candidates spend 8–20 hours on this. Spend more if you want; spend less if you can.
-- Stack: any language. Any database. Any queue. Hosted infra is allowed; we'll run it locally too, so document the local path.
-- LLMs: use them as you normally would. We don't care how you get there, we care that you understand every line you ship and the choices behind it.
-
-Good luck.
-
-The Teton engineering team

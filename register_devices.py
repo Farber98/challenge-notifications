@@ -83,11 +83,13 @@ def main():
     plan = device_plan(args.users)
     registered, failed = register_devices(args.target, plan)
     devices = sum(len(tokens) for _, tokens in plan)
-    print(f"registered {registered} of {devices} devices for {len(plan)} users "
-          f"({plan[0][0]} to {plan[-1][0]}) at {args.target}")
     if failed:
+        print(f"registered {registered} of {devices} devices for {len(plan)} users "
+              f"({plan[0][0]} to {plan[-1][0]}) at {args.target}")
         print(f"{failed} registrations did not answer 2xx", file=sys.stderr)
         sys.exit(1)
+    print(f"registered {devices} devices for {len(plan)} users "
+          f"({plan[0][0]} to {plan[-1][0]}) at {args.target}")
 
 
 if __name__ == "__main__":
