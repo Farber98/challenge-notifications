@@ -4,37 +4,27 @@
 - **Email:** juanfarberjob@gmail.com
 - **Link to your fork or solution:** https://github.com/Farber98/challenge-notifications
 
-How the service works, its endpoints and its observability are documented in
-[README.md](README.md).
+The service design and documentation are in [README.md](README.md).
 
 ## Stack
 
-**Go**, for one static binary and a standard library that covers the HTTP
-server, the concurrency and the logging. Three external dependencies, each
-with one job: **goose** for the migrations, **pgx** as the Postgres driver, and the
-**Prometheus** client for the metrics.
+**Go**, for one static binary, high performance, simple concurrency and its standard library that covers our HTTP needs and structured logging out of the box. We only include three direct dependencies: **goose** for handling database migrations, **pgx** as the Postgres driver, and the **Prometheus** client for our metrics.
 
-**Postgres**, for its locking primitives and its consistency. The queue is
-a table: one row per (event, device) pair, and it handles the deduplication,
-the ordering, and the hand-off from the ingest path to the delivery path.
+**Postgres**, for its locking primitives and consistency to model our correctness. It handles the deduplication and ordering, and decouples ingestion from delivery.
 
 ## Tradeoffs
 
-1. **Correctness over latency.** A lot of small decisions point the
-   same way:
+1. **Correctness over latency.** A lot of small decisions point the same way:
 
-   - `/notify` answers only after the event is durable, so a crash cannot lose
-     an event we already took.
+   - `/notify` is idempotent on `event_id` and answers only after the event is
+     durable, so a crash cannot lose an event we already accepted.
 
    - The claim hands a worker only the rows at the head of their recipient's
      queue: a recipient's events go out one at a time, while the same event's
      devices and other recipients' events go out in parallel.
 
-   - A priority event jumps the queue, but never past its own recipient's
-     earlier events.
-
    - A push we never heard back waits the provider's window before it is tried
-     again, because the provider may have taken it.
+     again. The provider may have seen it but the confirmation got lost.
 
    - After a crash the service waits that same window and reads the provider's
      log to settle the rows that were in flight.
@@ -45,24 +35,22 @@ the ordering, and the hand-off from the ingest path to the delivery path.
    event delivered out of order.
 
 2. **All the state is in the database.** The application is stateless:
-   the order, the devices, the attempts and the retries are all durable rows.
-   A crash leaves the rows behind, and the state does not die with a process.
+   the order, the devices, the attempts and the retries are all durable.
+   A crash leaves the rows behind, and the state does not die with the process.
    This shape creates room for future scaling and decoupling with ease.
 
 3. **The service has to keep making progress.** Two paths share one database,
-   and neither may starve the other. The delivery path's claims can take every
-   connection there is, so under a burst the ingest path's deadline would
-   expire, and a refused notify is a lost event. Each path gets a pool of its
-   own, and both can always make progress. This is a throughput guarantee.
+   and neither may starve the other. Without a pool per path, the delivery
+   path's claims can take every connection there is, so under a burst the
+   ingest path's deadline would expire, and a refused notify is a lost event.
+   Each path gets a pool of its own, and both can make independent progress.
 
-   The delivery pool's connections are also told never to plan a nested loop,
-   because the claim must not be planned by the table's statistics. Those
-   statistics are a picture of the table, refreshed now and then by autovacuum,
-   and a queue that has drained looks empty in it. So a burst, which fills the queue,
-   is planned as if it were still empty, and the plan it picks checks every waiting
-   delivery against each other. That introduces higher latency that makes the whole
-   queue move slower on bursts and produces higher e2e delivery latency until autovacuum
-   runs its analyze phase again and the table statistics become fresh again.
+   The delivery pool's connections are also configured to avoid nested loop plans,
+   because the claim must not be planned by the table's potentially stale stats.
+   These stats are a snapshot of the queue, refreshed now and then by autovacuum. A
+   burst that fills the queue causes queries to be planned by the stale snapshot
+   of an empty queue. This introduces higher e2e latency and makes the queue move
+   slower until autovacuum updates the table stats and they are fresh again.
 
 ## Running it
 
@@ -75,9 +63,11 @@ dependencies work: Go, the vendored modules and Postgres.
 ### With the harness in eval/
 
 Each scenario brings up its own clean stack, runs one profile, and tears it
-down: the database is wiped and the gateway's in-memory state goes with the
-process. What stays is the evidence in `.run/`: `grade-<profile>.txt` is the
-harness's five second scorecard for that profile with the drained scorecard
+down after: the database is wiped and the gateway's memory is cleaned when
+the process dies.
+
+We persist logs of each run locally in `.run/`: `grade-<profile>.txt` contains the
+harness's five second scorecard for that profile and the drained scorecard
 appended, `stats-<profile>.json` is the provider's log the drained scorecard
 is scored from, and `service.log` and `gateway.log` are the last run's own
 logs.
@@ -125,9 +115,9 @@ the stack up without them, or every event fans out to both token sets:
 make clean && make up
 ```
 
-If your harness kills the service mid-run, bring it back on its own. The
-gateway is not touched this way, so the provider's log survives and we can
-evidence the crash.
+If your harness kills the service mid run, bring it back on its own. The
+gateway is not touched this way, so the provider's log survives as evidence
+of the crash.
 
 ```bash
 make service
@@ -136,17 +126,15 @@ make service
 ## Reported metrics
 
 The harness in `eval/`, at the graded shape (10,000 events across 500 users,
-one to three devices each), once the queue drains:
+one to three devices each), once the queue drains reports:
 
 - **Delivery rate on the harness:** 100 %
 - **Duplicate rate:** 0 %
 - **Ordering violations:** 0
-- **Latency p50 / p95 / p99:** 7ms / 9ms / 11ms
+- **Latency `/notify` p50 / p95 / p99:** 7ms / 9ms / 11ms
 - **Behavior under hard kill + restart:** every event the service had accepted was
   delivered exactly once after the restart; the events that arrived
   while our single service instance was down got no answer.
-
-The evidence for these numbers is in `.run/`, described above under Running it.
 
 **Note:** We changed [`eval/run.py`](https://github.com/Farber98/challenge-notifications/commit/302bbb0daf233dede0934288d53e33c5d659d7f9) in two places:
 - the delivery rate leaves out the pairs whose token the provider expired,
@@ -158,33 +146,34 @@ those knobs and was misleading.
 
 ## With another week
 
-1. **The biggest wins are not on our side.** When a push gets no answer,
-   we cannot ask whether it landed, and we cannot send it again without
-   risking a duplicate. The provider should close both.
+  - Tune and refactor the workers from polling to streaming, and from one
+    batch at a time to work in flight. A worker could receive smaller units of
+    work and perform more efficiently. Today, workers waste cycles by checking if
+    there's work to do, when there's none. Also, a slow push leaves a worker with
+    free slots, and it cannot pick up new work until that push gives up.
 
-   - A status endpoint for one push, the way a payment provider has one, would
-     close the first gap. We would ask about one pair instead of reading the
-     provider's whole log, so an unanswered push is settled by asking rather
-     than by waiting out the window, and a crash settles its rows in seconds.
+  - Improve security by putting auth and rate limiting in front of our HTTP APIs,
+    and keep the device tokens behind internal uuids if we consider them PII.
+    Also defining format and length of fields would be needed. Today, we can't
+    validate external input properly.
 
-   - An idempotency key, would close the second. A retry would be the same push,
-     so we would not wait to find out whether the first one landed: a dropped
-     push costs one timeout instead of the provider's whole window.
+  - Running more than one instance would improve reliability and fault tolerance.
+    Today, when our single instance stops running, events that arrive while it is
+    down get no answer.
 
-   This would lower e2e latency considerably and remove complexity on delivery path.
+## The biggest remaining wins are not on our side
 
-2. **What is left on our side.**
+When a push gets no answer, we cannot ask whether it landed, and we cannot send it
+again without risking a duplicate. The provider should close both by providing:
 
-   - Refactor and tune the workers: from polling to streaming, and from one
-     batch at a time to work in flight. A worker should receive the work and
-     perform it efficiently. Today, workers waste cycles by checking if there's
-     work to do, when there's none. Also, a slow push leaves a worker with free
-     slots, and it cannot pick up new work until that push gives up.
+   - A status endpoint for one push, the way a payment provider has one. We
+     would ask about one pair instead of reading the provider's whole log,
+     so an unanswered push is settled by asking rather than by waiting out
+     the window, and a crash settles its rows in seconds.
 
-   - Improve security by putting auth and rate limiting in front of the APIs,
-     and keeping the device tokens behind internal uuids if we consider them
-     PII. Also defining shapes of fields would be needed. Today, several of
-     them are unknown and we are not performing validations (eg. token, user_id).
+   - An idempotency key. A retry would be the same push, so we would not wait
+     to find out whether the first one landed: a dropped push costs one timeout
+     instead of the provider's whole window.
 
-   - Run more than one instance, so the service stays up while one of them
-     restarts and we don't stop ingestion.
+This would lower e2e latency considerably and remove complexity on the delivery
+and recovery path.
