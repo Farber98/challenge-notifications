@@ -37,12 +37,8 @@ type SendingDelivery struct {
 	LastStatus *int
 }
 
-// ClaimedDelivery is a claimed delivery with what the push needs, and how long
-// the pair has waited for a worker. The age is the database's own difference,
-// so a metric that counts from it does not compare two clocks.
-//
-// The recipient and the position stay in the row: the gate reads them in SQL,
-// and nothing outside the statement needs them.
+// ClaimedDelivery carries what the push needs and how long the pair waited.
+// The age uses the database clock so metrics do not compare two clocks.
 type ClaimedDelivery struct {
 	EventID  string
 	Token    string
@@ -151,16 +147,11 @@ func (s *Store) Claim(ctx context.Context, limit int) ([]ClaimedDelivery, error)
 }
 
 // ListSending returns the rows in the sending state.
-//
-// shortcut: this read must happen before the workers start. It takes every
-// sending row, and a row a live worker holds is sending too, so a later read
-// would hand the recovery a row the workers are pushing. Upgrade to an owner
-// column and a lease when a sweep or a second instance needs it.
 func (s *Store) ListSending(ctx context.Context) ([]SendingDelivery, error) {
-	// One statement, so the rows the recovery holds are the rows the
-	// workers cannot claim: only a pending row is claimable.
+	// shortcut: must run before the workers start, since a live worker's row is
+	// also sending. Upgrade to an owner column and lease for sweeps or a second instance.
 	//
-	// The status is read as it is, not flattened to a zero.
+	// Keep status raw: nil is never pushed, 0 is no answer.
 	const query = `
 	SELECT event_id, token, attempts, last_status
 	FROM deliveries WHERE state = 'sending';`
@@ -185,13 +176,8 @@ func (s *Store) ListSending(ctx context.Context) ([]SendingDelivery, error) {
 	return open, nil
 }
 
-// Record writes the outcome of one attempt. It reports whether it wrote a
-// row: a row that already moved on is not written again.
-//
-// A confirmed pair stays delivered: the provider's confirmation ends the row,
-// and a timeout's outcome write arrives after it.
-//
-// The status is a pointer: nil writes no status.
+// Record writes the outcome of one attempt; only a still-sending row takes it.
+// A nil status writes none, and a confirmed pair stays delivered.
 func (s *Store) Record(ctx context.Context, eventID, token string, state DeliveryState, nextAttemptAt time.Time, lastStatus *int) (bool, error) {
 	// The guard is what makes a late write harmless: only a row that is
 	// still sending takes the outcome.
@@ -241,7 +227,6 @@ func (s *Store) Confirm(ctx context.Context, eventID, token string, deliveredAt 
 	return affected > 0, nil
 }
 
-// CountOpenDeliveries counts the delivery rows that are still open.
 func (s *Store) CountOpenDeliveries(ctx context.Context) (int, error) {
 	const query = `
 	SELECT count(*) FROM deliveries WHERE state IN ('pending','sending');`
@@ -253,10 +238,8 @@ func (s *Store) CountOpenDeliveries(ctx context.Context) (int, error) {
 	return open, nil
 }
 
-// OldestOpenDeliveryAge is how long the oldest open delivery row has waited.
-//
-// The age is the database's own difference, so it does not carry the skew
-// between the database's clock and ours.
+// OldestOpenDeliveryAge uses the database's own difference, so it does not
+// carry the skew between the database's clock and ours.
 func (s *Store) OldestOpenDeliveryAge(ctx context.Context) (time.Duration, error) {
 	const query = `
 	SELECT COALESCE(EXTRACT(EPOCH FROM now() - min(created_at)), 0)

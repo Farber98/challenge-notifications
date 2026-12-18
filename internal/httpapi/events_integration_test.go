@@ -20,8 +20,6 @@ import (
 	"github.com/Farber98/challenge-notifications/internal/testdb"
 )
 
-// The trace answers the event it was asked about, and one entry per device
-// the event was aimed at.
 func TestTheTraceAnswersTheEventAndItsDeliveries(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
@@ -68,8 +66,6 @@ func TestTheTraceAnswersTheEventAndItsDeliveries(t *testing.T) {
 	}
 }
 
-// Each entry carries what happened to one push: the token, the state, the
-// attempt count, the last status and the timestamps.
 func TestTheTraceEntryCarriesTheTokenTheStateTheAttemptsTheStatusAndTheTimestamps(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
@@ -107,8 +103,6 @@ func TestTheTraceEntryCarriesTheTokenTheStateTheAttemptsTheStatusAndTheTimestamp
 	}
 }
 
-// The answer carries the moment the phone rang: the callback recorded it, and
-// the trace reads it back.
 func TestTheTraceCarriesTheMomentThePhoneRang(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
@@ -118,7 +112,6 @@ func TestTheTraceCarriesTheMomentThePhoneRang(t *testing.T) {
 	mustRegister(t, repository, "user_1", "tok_a")
 	postEvent(server, eventBody("evt_1", "user_1", firstTitle))
 
-	// The pair was pushed, and the callback landed on it.
 	deliver(t, db, "evt_1", "tok_a")
 	postConfirmation(server, confirmationBody("evt_1", "tok_a", 1770000000.5, "delivered"))
 
@@ -153,7 +146,6 @@ func TestTheTraceTellsAPairNeverPushedFromAPairThatGotNoAnswer(t *testing.T) {
 	if _, err := repository.Claim(t.Context(), 1); err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
-	// A push that got no answer is recorded with the status 0.
 	if _, err := repository.Record(t.Context(), "evt_1", "tok_a",
 		store.DeliveryPending, time.Now(), store.Status(0)); err != nil {
 		t.Fatalf("Record: %v", err)
@@ -168,16 +160,12 @@ func TestTheTraceTellsAPairNeverPushedFromAPairThatGotNoAnswer(t *testing.T) {
 		}
 		statuses[entry.DeviceToken] = status
 	}
-	// tok_a's push got no answer, so its status is 0; tok_b was never
-	// pushed, so it has no status.
 	want := map[string]string{"tok_a": "0", "tok_b": "null"}
 	if !maps.Equal(statuses, want) {
 		t.Errorf("the statuses are %v, want %v", statuses, want)
 	}
 }
 
-// The trace of a delivered pair agrees with what the gateway saw: the
-// provider's ledger says the push was accepted, and the answer says so too.
 func TestTheTraceAgreesWithWhatTheGatewaySaw(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
@@ -187,7 +175,6 @@ func TestTheTraceAgreesWithWhatTheGatewaySaw(t *testing.T) {
 	mustRegister(t, repository, "user_1", "tok_a")
 	postEvent(server, eventBody("evt_1", "user_1", firstTitle))
 
-	// The provider's ledger holds the push it took.
 	ledger := &fakeGateway{attempts: []gateway.Attempt{
 		{EventID: "evt_1", Token: "tok_a", Status: http.StatusAccepted},
 	}}
@@ -220,8 +207,6 @@ func TestTheTraceAgreesWithWhatTheGatewaySaw(t *testing.T) {
 	}
 }
 
-// An event with no target answers 200 with an empty list: the event exists,
-// and its empty target set is the answer.
 func TestTheTraceOfAnEventWithNoTargetAnswers200WithNoDeliveries(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
@@ -243,7 +228,6 @@ func TestTheTraceOfAnEventWithNoTargetAnswers200WithNoDeliveries(t *testing.T) {
 	}
 }
 
-// An event the service does not have answers 404, in the one error shape.
 func TestTheTraceOfAnUnknownEventAnswers404(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
@@ -259,8 +243,6 @@ func TestTheTraceOfAnUnknownEventAnswers404(t *testing.T) {
 	}
 }
 
-// getTrace asks the surface what happened to one event, and returns what the
-// client got.
 func getTrace(server *httpapi.Server, eventID string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest("GET", "/events/"+eventID, nil)
@@ -268,7 +250,6 @@ func getTrace(server *httpapi.Server, eventID string) *httptest.ResponseRecorder
 	return recorder
 }
 
-// traceAnswer is the answer the trace endpoint gives, as the test reads it.
 type traceAnswer struct {
 	EventID         string    `json:"event_id"`
 	RecipientUserID string    `json:"recipient_user_id"`
@@ -287,7 +268,6 @@ type traceAnswer struct {
 	} `json:"deliveries"`
 }
 
-// decodeTrace reads the answer the trace endpoint gave.
 func decodeTrace(t *testing.T, recorder *httptest.ResponseRecorder) traceAnswer {
 	t.Helper()
 	var answer traceAnswer

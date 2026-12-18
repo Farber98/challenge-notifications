@@ -7,7 +7,6 @@ import (
 	"time"
 )
 
-// Event is one row of the events table.
 type Event struct {
 	EventID         string
 	RecipientUserID string
@@ -87,12 +86,8 @@ func (s *Store) insertEvent(ctx context.Context, tx *sql.Tx, ev Event) (bool, er
 // ErrNotFound means the service does not have the event.
 var ErrNotFound = errors.New("event not found")
 
-// EventTrace is what happened to one event: the event, and what happened to
-// each push it was aimed at.
-//
-// It is a projection and not a row: the event row carries no accepted time,
-// because the database fills that column and the accept path never reads it
-// back.
+// EventTrace is a projection, not a row: the accepted time is the database's,
+// and the accept path never reads it back.
 type EventTrace struct {
 	EventID         string
 	RecipientUserID string

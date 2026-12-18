@@ -40,7 +40,6 @@ func NewDelivery(t *testing.T) *sql.DB {
 	return db
 }
 
-// open creates the database and hands back a pool that reaches it.
 func open(t *testing.T, connect func(dsn string) (*sql.DB, error)) *sql.DB {
 	t.Helper()
 	ctx := context.Background()
@@ -74,7 +73,6 @@ func open(t *testing.T, connect func(dsn string) (*sql.DB, error)) *sql.DB {
 	return db
 }
 
-// migrate builds the schema the tests write against.
 func migrate(t *testing.T, db *sql.DB) {
 	t.Helper()
 	ctx := context.Background()
@@ -83,8 +81,6 @@ func migrate(t *testing.T, db *sql.DB) {
 	}
 }
 
-// Exec runs a statement in the test's own database. The statement is the
-// test's own: the fixture only carries it.
 func Exec(t *testing.T, db *sql.DB, query string) {
 	t.Helper()
 	if _, err := db.ExecContext(t.Context(), query); err != nil {

@@ -31,7 +31,6 @@ const Window = 30 * time.Second
 // in-flight count. It is a floor for reuse, not a ceiling on concurrency.
 const idleConnections = 2048
 
-// Push is the body of one push.
 type Push struct {
 	DeviceToken string `json:"device_token"`
 	Platform    string `json:"platform"`
@@ -49,7 +48,6 @@ type pushBody struct {
 	CallbackURL string `json:"callback_url,omitempty"`
 }
 
-// Result is what the gateway answered.
 type Result struct {
 	Status     int
 	RetryAfter time.Duration
@@ -117,14 +115,12 @@ type Options struct {
 	CallbackURL string
 }
 
-// Client is the push gateway client.
 type Client struct {
 	baseURL     string
 	callbackURL string
 	http        *http.Client
 }
 
-// New builds a client.
 func New(opts Options) *Client {
 	// The default transport knows things a hand-built one does not: the
 	// proxy from the environment, HTTP/2 and the dial timeout.
@@ -191,8 +187,7 @@ func (c *Client) Attempts(ctx context.Context) ([]Attempt, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	// The body is read whole, so the connection goes back to the pool: a
-	// ledger read that fails must not cost a connection.
+	// Read the body whole so a failed read does not also cost the connection.
 	//
 	// shortcut: the read loads the provider's whole log into memory, and the
 	// log grows with the run. The provider clears it when it restarts, so it

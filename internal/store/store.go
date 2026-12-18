@@ -27,7 +27,6 @@ type Store struct {
 	db *sql.DB
 }
 
-// New wraps a database handle.
 func New(db *sql.DB) *Store {
 	return &Store{db: db}
 }
@@ -40,16 +39,9 @@ func Connect(ctx context.Context, dsn string, maxOpen int) (*sql.DB, error) {
 	return connect(ctx, dsn, maxOpen, nil)
 }
 
-// ConnectDelivery opens the pool the claim runs on.
-//
-// The pool's connections are told never to plan a nested loop.
-//
-// The claim must not be planned by the table's statistics. They are a
-// picture of the table, refreshed now and then, and a table whose queue has
-// drained has a picture that says nothing is waiting. A burst lands before
-// the picture is refreshed, so Postgres plans the claim as if the queue were
-// still empty, and the plan it picks checks every waiting delivery against
-// every waiting delivery. That does not finish inside the claim's deadline.
+// ConnectDelivery opens the pool the claim runs on without nested loops.
+// Stale table statistics would otherwise plan the claim as an empty queue and
+// check every waiting delivery against every other, past its deadline.
 func ConnectDelivery(ctx context.Context, dsn string, maxOpen int) (*sql.DB, error) {
 	return connect(ctx, dsn, maxOpen, func(ctx context.Context, conn *pgx.Conn) error {
 		_, err := conn.Exec(ctx, "SET enable_nestloop = off")

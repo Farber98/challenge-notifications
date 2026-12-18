@@ -14,13 +14,10 @@ import (
 	"github.com/Farber98/challenge-notifications/internal/testdb"
 )
 
-// The depth statement is served by the index of the open rows, and it never
-// scans the whole table: the sampler runs it on its interval.
 func TestTheDepthStatementReadsAnIndexNotTheTable(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
 
-	// The statement the sampler runs, with the plan the engine gives it.
 	const query = `
 	EXPLAIN SELECT count(*) FROM deliveries WHERE state IN ('pending','sending');`
 
@@ -34,8 +31,6 @@ func TestTheDepthStatementReadsAnIndexNotTheTable(t *testing.T) {
 	}
 }
 
-// The depth statement counts the open rows: the ones waiting and the ones
-// in flight, and not the ones that are done.
 func TestTheDepthStatementCountsTheOpenRows(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -46,7 +41,6 @@ func TestTheDepthStatementCountsTheOpenRows(t *testing.T) {
 	accept(t, repository, event("evt_1", "user_1"))
 	accept(t, repository, event("evt_2", "user_1"))
 	accept(t, repository, event("evt_3", "user_1"))
-	// One row is in flight, one is waiting and one is done.
 	if _, err := db.ExecContext(ctx,
 		`UPDATE deliveries SET state = 'sending' WHERE event_id = 'evt_1'`); err != nil {
 		t.Fatalf("sending the row: %v", err)
@@ -65,9 +59,6 @@ func TestTheDepthStatementCountsTheOpenRows(t *testing.T) {
 	}
 }
 
-// The oldest open row carries its age: the sampler reads it on its interval.
-// Two rows are open, so the age is the older one's and not the newer one's,
-// and a row that is already closed does not count.
 func TestTheOldestOpenRowCarriesItsAge(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -81,7 +72,6 @@ func TestTheOldestOpenRowCarriesItsAge(t *testing.T) {
 	accept(t, repository, event("evt_2", "user_2"))
 	accept(t, repository, event("evt_3", "user_3"))
 
-	// One open row was accepted five minutes ago, so the age says so.
 	if _, err := db.ExecContext(ctx,
 		`UPDATE deliveries SET created_at = now() - interval '5 minutes'
 		 WHERE event_id = 'evt_1'`); err != nil {
@@ -103,13 +93,10 @@ func TestTheOldestOpenRowCarriesItsAge(t *testing.T) {
 	}
 }
 
-// The oldest statement is answered by the index of the open rows alone: the
-// index is on the age, so the oldest row is its first entry.
 func TestTheOldestStatementReadsTheIndexNotTheTable(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
 
-	// The statement the sampler runs, with the plan the engine gives it.
 	const query = `
 	EXPLAIN SELECT COALESCE(EXTRACT(EPOCH FROM now() - min(created_at)), 0)
 	FROM deliveries WHERE state IN ('pending','sending');`
@@ -124,7 +111,6 @@ func TestTheOldestStatementReadsTheIndexNotTheTable(t *testing.T) {
 	}
 }
 
-// A claimed row is sending, and the claim is what counts the attempt.
 func TestAClaimedRowIsSendingAndCountsTheAttempt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -151,8 +137,6 @@ func TestAClaimedRowIsSendingAndCountsTheAttempt(t *testing.T) {
 	}
 }
 
-// The rows a crash left open are the ones a worker claimed and never
-// finished.
 func TestTheRowsACrashLeftOpenAreTheClaimedOnes(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -190,8 +174,7 @@ func TestTheRowsACrashLeftOpenAreTheClaimedOnes(t *testing.T) {
 	}
 }
 
-// An open row carries the status of its last attempt: a crash leaves the row
-// after an answer, and the recovery writes that status forward.
+// A crash after an answer leaves the status for recovery to carry forward.
 func TestAnOpenRowCarriesTheStatusOfItsLastAttempt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -225,8 +208,6 @@ func TestAnOpenRowCarriesTheStatusOfItsLastAttempt(t *testing.T) {
 	}
 }
 
-// A row a worker claimed and never pushed carries no status: the read gives
-// none, and the write back keeps it that way.
 func TestARowThatWasNeverPushedComesBackWithNoStatus(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -236,8 +217,7 @@ func TestARowThatWasNeverPushedComesBackWithNoStatus(t *testing.T) {
 	mustRegister(t, repository, "user_1", "tok_a")
 	accept(t, repository, event("evt_1", "user_1"))
 
-	// The claim charges the attempt and marks the row sending. The push
-	// never happens.
+	// Claim marks the row sending; the push never happens.
 	if _, err := repository.Claim(ctx, 10); err != nil {
 		t.Fatalf("Claim: %v", err)
 	}
@@ -262,8 +242,6 @@ func TestARowThatWasNeverPushedComesBackWithNoStatus(t *testing.T) {
 	}
 }
 
-// A claimed row carries what the push needs: the event's payload and the
-// device's platform.
 func TestAClaimedRowCarriesTheEventAndTheDevice(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -300,8 +278,6 @@ func TestAClaimedRowCarriesTheEventAndTheDevice(t *testing.T) {
 	}
 }
 
-// A claimed row carries how long the pair has waited: the metrics count from
-// it.
 func TestAClaimedRowCarriesItsAge(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -310,7 +286,6 @@ func TestAClaimedRowCarriesItsAge(t *testing.T) {
 
 	mustRegister(t, repository, "user_1", "tok_a")
 	accept(t, repository, event("evt_1", "user_1"))
-	// The event was accepted five minutes ago, so the row's age says so.
 	if _, err := db.ExecContext(ctx,
 		`UPDATE events SET created_at = now() - interval '5 minutes'
 		 WHERE event_id = 'evt_1'`); err != nil {
@@ -331,7 +306,6 @@ func TestAClaimedRowCarriesItsAge(t *testing.T) {
 	}
 }
 
-// Two claims at once never hand the same pair to two workers.
 func TestTwoConcurrentClaimsNeverReturnTheSamePair(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -373,7 +347,6 @@ func TestTwoConcurrentClaimsNeverReturnTheSamePair(t *testing.T) {
 	}
 }
 
-// A claim does not wait for a row another worker holds.
 func TestAClaimSkipsARowAnotherWorkerHolds(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -385,7 +358,6 @@ func TestAClaimSkipsARowAnotherWorkerHolds(t *testing.T) {
 	accept(t, repository, event("evt_1", "user_1"))
 	accept(t, repository, event("evt_2", "user_2"))
 
-	// Another transaction holds the first event's row.
 	hold, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatalf("BeginTx: %v", err)
@@ -409,7 +381,6 @@ func TestAClaimSkipsARowAnotherWorkerHolds(t *testing.T) {
 	}
 }
 
-// A row that is not pending is not claimed.
 func TestARowThatIsNotPendingIsNotClaimed(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -429,7 +400,6 @@ func TestARowThatIsNotPendingIsNotClaimed(t *testing.T) {
 	}
 }
 
-// A high-priority event is claimed before normal-priority work that waits.
 func TestAHighPriorityEventIsClaimedFirst(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -481,7 +451,6 @@ func TestAHighPriorityEventWaitsForItsOwnRecipientsEarlierEvents(t *testing.T) {
 	}
 }
 
-// The claim's order is the priority, then the arrival, then the token.
 func TestTheClaimOrderIsPriorityThenArrivalThenToken(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -519,8 +488,6 @@ func TestTheClaimOrderIsPriorityThenArrivalThenToken(t *testing.T) {
 	}
 }
 
-// The gate holds: no row of an event's successor is claimed while a row of
-// that event is open.
 func TestTheNextEventIsNotClaimedWhileAnEarlierOneIsOpen(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -543,7 +510,6 @@ func TestTheNextEventIsNotClaimedWhileAnEarlierOneIsOpen(t *testing.T) {
 	}
 }
 
-// A terminal row releases the next event for that recipient.
 func TestATerminalRowReleasesTheNextEvent(t *testing.T) {
 	t.Parallel()
 	for _, state := range []string{"delivered", "expired", "failed", "cancelled"} {
@@ -572,7 +538,6 @@ func TestATerminalRowReleasesTheNextEvent(t *testing.T) {
 	}
 }
 
-// One recipient's open event does not hold another recipient's.
 func TestTwoRecipientsDoNotBlockEachOther(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -632,8 +597,6 @@ func TestTwoConcurrentClaimsOfAnEventAndItsSuccessorReturnTheEventOnly(t *testin
 	}
 }
 
-// Every row of one event is claimable at once, so a recipient's devices go
-// out together.
 func TestEveryRowOfOneEventIsClaimableAtOnce(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -654,7 +617,6 @@ func TestEveryRowOfOneEventIsClaimableAtOnce(t *testing.T) {
 	}
 }
 
-// A row whose retry time has not come is not claimed.
 func TestARowWhoseTimeHasNotPassedIsNotClaimed(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -674,16 +636,13 @@ func TestARowWhoseTimeHasNotPassedIsNotClaimed(t *testing.T) {
 	}
 }
 
-// A claim still returns its rows when the statistics say nothing is waiting.
-// The delivery pool's connections are told never to plan it that way, so the
-// claim's plan cannot be decided by a stale picture.
+// Stale statistics must not decide the claim's plan; the pool disables nested loops.
 func TestTheClaimDoesNotDependOnTheTablesStatistics(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	db := testdb.NewDelivery(t)
 	repository := store.New(db)
 
-	// Every delivery here is done, and the statistics say so.
 	testdb.Exec(t, db, `ALTER TABLE deliveries SET (autovacuum_enabled = false)`)
 	testdb.Exec(t, db, `INSERT INTO devices (token, user_id, platform, state)
 		SELECT 'tok_' || g, 'user_' || g, 'ios', 'active' FROM generate_series(1, 10000) g`)
@@ -702,7 +661,6 @@ func TestTheClaimDoesNotDependOnTheTablesStatistics(t *testing.T) {
 		FROM events e JOIN devices d ON d.user_id = e.recipient_user_id
 		WHERE e.event_id LIKE 'evt_p_%'`)
 
-	// The claim's own deadline.
 	claim, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
@@ -715,7 +673,6 @@ func TestTheClaimDoesNotDependOnTheTablesStatistics(t *testing.T) {
 	}
 }
 
-// A record writes the state, the status and the next attempt it was given.
 func TestARecordWritesTheStateTheStatusAndTheNextAttempt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -751,7 +708,6 @@ func TestARecordWritesTheStateTheStatusAndTheNextAttempt(t *testing.T) {
 	}
 }
 
-// A record does not write a row that already moved on.
 func TestARecordDoesNotWriteARowThatMovedOn(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -803,7 +759,6 @@ func TestAConfirmationLandsOnARowThatIsSending(t *testing.T) {
 	}
 }
 
-// A confirmation moves the row's clock: it is the last write to the row.
 func TestAConfirmationMovesTheRowsClock(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -832,9 +787,7 @@ func TestAConfirmationMovesTheRowsClock(t *testing.T) {
 	}
 }
 
-// A confirmation for a pair we pushed that is waiting for its next attempt
-// ends the row, and the pair is not claimed again: the provider took that
-// push.
+// The provider took the push, so the row ends and is not claimed again.
 func TestAConfirmationEndsARowWaitingForItsNextAttempt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -870,8 +823,6 @@ func TestAConfirmationEndsARowWaitingForItsNextAttempt(t *testing.T) {
 	}
 }
 
-// The outcome write of a timed-out attempt does not un-deliver a pair the
-// provider confirmed.
 func TestTheOutcomeWriteLeavesAConfirmedPairDelivered(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -901,8 +852,6 @@ func TestTheOutcomeWriteLeavesAConfirmedPairDelivered(t *testing.T) {
 	}
 }
 
-// The claim is what counts the attempt, so a row left sending is not back at
-// zero.
 func TestTheAttemptCountIsChargedByTheClaim(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -915,8 +864,6 @@ func TestTheAttemptCountIsChargedByTheClaim(t *testing.T) {
 	if _, err := repository.Claim(ctx, 10); err != nil {
 		t.Fatalf("first Claim: %v", err)
 	}
-	// The row is sending, so the second claim does not take it. The attempt
-	// it was charged stays charged.
 	if _, err := repository.Claim(ctx, 10); err != nil {
 		t.Fatalf("second Claim: %v", err)
 	}
@@ -927,7 +874,6 @@ func TestTheAttemptCountIsChargedByTheClaim(t *testing.T) {
 	}
 }
 
-// A row that ends failed keeps its attempt count and its last status.
 func TestAFailedRowKeepsItsAttemptCountAndStatus(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -955,7 +901,6 @@ func TestAFailedRowKeepsItsAttemptCountAndStatus(t *testing.T) {
 	}
 }
 
-// A 410 takes the device out of service.
 func TestA410RemovesTheDevice(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -978,7 +923,6 @@ func TestA410RemovesTheDevice(t *testing.T) {
 	}
 }
 
-// A 410 ends every delivery the token still holds.
 func TestA410EndsEveryDeliveryTheTokenHolds(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1001,8 +945,6 @@ func TestA410EndsEveryDeliveryTheTokenHolds(t *testing.T) {
 	}
 }
 
-// An expiry that fails is whole: the device stays in service and its
-// deliveries stay pending.
 func TestAnExpiryThatFailsIsWhole(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1035,7 +977,6 @@ func TestAnExpiryThatFailsIsWhole(t *testing.T) {
 	}
 }
 
-// The attempt that got the 410 keeps the status the provider answered with.
 func TestTheAttemptThatGotThe410RecordsTheStatus(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1058,7 +999,6 @@ func TestTheAttemptThatGotThe410RecordsTheStatus(t *testing.T) {
 	}
 }
 
-// A device the provider killed is out of the next event's target set.
 func TestADeviceRemovedByA410IsNotInTheNextTargetSet(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1078,7 +1018,6 @@ func TestADeviceRemovedByA410IsNotInTheNextTargetSet(t *testing.T) {
 	}
 }
 
-// A 410 for a device an operator already removed is not an error.
 func TestA410ForAnAlreadyRemovedDeviceIsNotAnError(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1096,7 +1035,6 @@ func TestA410ForAnAlreadyRemovedDeviceIsNotAnError(t *testing.T) {
 	}
 }
 
-// A 410 leaves the event's other deliveries alone: the event is not dropped.
 func TestA410LeavesTheOtherDeliveriesOfTheEventPending(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1125,8 +1063,7 @@ func TestA410LeavesTheOtherDeliveriesOfTheEventPending(t *testing.T) {
 	}
 }
 
-// A 410 leaves a pair that already reached a terminal state alone: the
-// provider did not answer that pair, so its status is not its answer.
+// A 410 leaves a terminal pair alone; the provider did not answer that pair.
 func TestA410LeavesAPairThatAlreadyDeliveredAlone(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1155,8 +1092,6 @@ func TestA410LeavesAPairThatAlreadyDeliveredAlone(t *testing.T) {
 	}
 }
 
-// A 410 leaves the operator's removal time alone: the device was already
-// gone, and the provider did not take it away.
 func TestA410LeavesTheRemovalTimeAlone(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1186,7 +1121,6 @@ func TestA410LeavesTheRemovalTimeAlone(t *testing.T) {
 	}
 }
 
-// A 410 changes nothing about the event itself.
 func TestA410LeavesTheEventRowUnchanged(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1212,7 +1146,6 @@ func TestA410LeavesTheEventRowUnchanged(t *testing.T) {
 	}
 }
 
-// deliveryRow is one row of the deliveries table, as the test reads it.
 type deliveryRow struct {
 	eventID   string
 	token     string
@@ -1220,9 +1153,7 @@ type deliveryRow struct {
 	position  int64
 }
 
-// deliveryRows returns the delivery rows of an event, in token order. The
-// query is written here rather than called, so the store carries no reader
-// with no caller.
+// The query stays here so the store carries no uncalled reader.
 func deliveryRows(t *testing.T, db *sql.DB, eventID string) []deliveryRow {
 	t.Helper()
 	rows, err := db.QueryContext(t.Context(),
@@ -1247,7 +1178,6 @@ func deliveryRows(t *testing.T, db *sql.DB, eventID string) []deliveryRow {
 	return found
 }
 
-// accept stores an event, so the deliveries exist.
 func accept(t *testing.T, repository *store.Store, ev store.Event) {
 	t.Helper()
 	if _, err := repository.AcceptEvent(t.Context(), ev); err != nil {
@@ -1255,7 +1185,6 @@ func accept(t *testing.T, repository *store.Store, ev store.Event) {
 	}
 }
 
-// deliveryState is one delivery row, as the test reads it.
 type deliveryState struct {
 	state         string
 	attempts      int
@@ -1279,8 +1208,7 @@ func readDelivery(t *testing.T, db *sql.DB, eventID, token string) deliveryState
 	return row
 }
 
-// setState puts a delivery in a state, so the gate is tested without the path
-// that reaches it.
+// setState tests the gate without walking the path that reaches the state.
 func setState(t *testing.T, db *sql.DB, eventID, token, state string) {
 	t.Helper()
 	if _, err := db.ExecContext(t.Context(),
@@ -1290,7 +1218,6 @@ func setState(t *testing.T, db *sql.DB, eventID, token, state string) {
 	}
 }
 
-// setUpdatedAt pins a delivery's clock, so a second write is visible.
 func setUpdatedAt(t *testing.T, db *sql.DB, eventID, token string, when time.Time) {
 	t.Helper()
 	if _, err := db.ExecContext(t.Context(),
@@ -1300,7 +1227,6 @@ func setUpdatedAt(t *testing.T, db *sql.DB, eventID, token string, when time.Tim
 	}
 }
 
-// setNextAttempt puts a delivery's next attempt in the future.
 func setNextAttempt(t *testing.T, db *sql.DB, eventID, token string, when time.Time) {
 	t.Helper()
 	if _, err := db.ExecContext(t.Context(),
@@ -1310,7 +1236,6 @@ func setNextAttempt(t *testing.T, db *sql.DB, eventID, token string, when time.T
 	}
 }
 
-// pinCreatedAt moves an event's arrival.
 func pinCreatedAt(t *testing.T, db *sql.DB, eventID string, when time.Time) {
 	t.Helper()
 	if _, err := db.ExecContext(t.Context(),
@@ -1319,8 +1244,7 @@ func pinCreatedAt(t *testing.T, db *sql.DB, eventID string, when time.Time) {
 	}
 }
 
-// readPlan reads the plan the engine gives a statement, so a test can say
-// what the statement reads.
+// readPlan returns the plan so a test can assert what the statement reads.
 func readPlan(t *testing.T, db *sql.DB, query string) string {
 	t.Helper()
 	rows, err := db.QueryContext(t.Context(), query)

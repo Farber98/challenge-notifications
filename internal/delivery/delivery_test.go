@@ -22,7 +22,6 @@ import (
 	"github.com/Farber98/challenge-notifications/internal/store"
 )
 
-// The push carries what the claimed row holds, so the phone gets the event.
 func TestThePushBodyCarriesTheClaimedRow(t *testing.T) {
 	t.Parallel()
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
@@ -48,7 +47,6 @@ func TestThePushBodyCarriesTheClaimedRow(t *testing.T) {
 	}
 }
 
-// A push the gateway accepts leaves the row delivered.
 func TestAPushThatAnswers202IsRecordedAsDelivered(t *testing.T) {
 	t.Parallel()
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
@@ -65,7 +63,6 @@ func TestAPushThatAnswers202IsRecordedAsDelivered(t *testing.T) {
 	}
 }
 
-// The worker stops claiming when the context ends.
 func TestTheWorkerStopsClaimingWhenTheContextEnds(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -180,7 +177,6 @@ func TestTheServiceRunsTheWorkerCountItWasGiven(t *testing.T) {
 	close(release)
 }
 
-// The retry delay doubles with each attempt and stops at the cap.
 func TestTheRetryDelayDoublesAndStopsAtTheCap(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -217,7 +213,6 @@ func TestTheRetryDelayDoublesAndStopsAtTheCap(t *testing.T) {
 	}
 }
 
-// A gateway error leaves the row pending, with the status the gateway gave.
 func TestAFailedPushIsRecordedAsPendingWithItsStatus(t *testing.T) {
 	t.Parallel()
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
@@ -238,7 +233,6 @@ func TestAFailedPushIsRecordedAsPendingWithItsStatus(t *testing.T) {
 	}
 }
 
-// A gateway that is unavailable is retried like a gateway that failed.
 func TestAServiceUnavailableIsRetriedLikeAServerError(t *testing.T) {
 	t.Parallel()
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
@@ -319,7 +313,6 @@ func TestTheWindowRunsFromThePushAndNotFromTheMomentWeGaveUp(t *testing.T) {
 	})
 }
 
-// The worker claims the number of rows it was given.
 func TestTheWorkerClaimsTheBatchItWasGiven(t *testing.T) {
 	t.Parallel()
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
@@ -373,7 +366,6 @@ func TestADeliveryThatRunsOutOfAttemptsIsLoggedAtErrorLevel(t *testing.T) {
 	}
 }
 
-// A rate-limited push waits for the delay the gateway asked for.
 func TestARateLimitedPushIsScheduledAfterTheGatewaysDelay(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -394,7 +386,6 @@ func TestARateLimitedPushIsScheduledAfterTheGatewaysDelay(t *testing.T) {
 	})
 }
 
-// A rate-limited push with no delay of its own falls back to the backoff.
 func TestARateLimitedPushWithoutADelayFallsBackToTheBackoff(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -427,7 +418,6 @@ func TestARateLimitedPushIsRetriedPastTheBudget(t *testing.T) {
 	}
 }
 
-// A rate-limited push is recorded with the status the gateway gave.
 func TestARateLimitedPushIsRecordedWithItsStatus(t *testing.T) {
 	t.Parallel()
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
@@ -468,7 +458,6 @@ func TestTheAttemptThatSpendsTheBudgetFailsTheDelivery(t *testing.T) {
 	}
 }
 
-// A pair whose first attempt got no answer is delivered by the second.
 func TestAPairWhoseFirstAttemptGotNoAnswerIsDeliveredByTheSecond(t *testing.T) {
 	t.Parallel()
 	st := newFakeStore(claimed("evt_1", "tok_a", 1), claimed("evt_1", "tok_a", 2))
@@ -477,13 +466,10 @@ func TestAPairWhoseFirstAttemptGotNoAnswerIsDeliveredByTheSecond(t *testing.T) {
 		{status: http.StatusAccepted},
 	}}
 
-	// A batch of one, so the two attempts happen one after the other: the
-	// fake store has no gate, and a bigger batch would push the same pair
-	// twice at once.
+	// One worker and a batch of one, so the two attempts happen one after the
+	// other: the fake store has no gate, and a bigger batch would push the
+	// same pair twice at once.
 	service := delivery.New(st, gw, &fakeMetrics{}, 1, 1, quietLogger())
-	// One worker, so the two attempts happen one after the other: the fake
-	// store has no gate, and a bigger batch would push the same pair twice
-	// at once.
 	got := dispatches(t, service, st, 2)
 	if got[0].state != store.DeliveryPending {
 		t.Errorf("the first attempt left %q, want %q", got[0].state, store.DeliveryPending)
@@ -508,7 +494,6 @@ func TestABadRequestFailsTheDelivery(t *testing.T) {
 	}
 }
 
-// A refused request is recorded with the status the gateway gave.
 func TestABadRequestIsRecordedWithItsStatus(t *testing.T) {
 	t.Parallel()
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
@@ -570,7 +555,6 @@ func TestAGoneAnswerExpiresTheDeviceAndRecordsNothing(t *testing.T) {
 	}
 }
 
-// A claim that fails once is claimed again.
 func TestAClaimThatFailsOnceIsClaimedAgain(t *testing.T) {
 	t.Parallel()
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
@@ -652,7 +636,6 @@ func TestTheOutcomeWriteWaitsBetweenItsAttempts(t *testing.T) {
 	})
 }
 
-// An expiry that fails once is retried.
 func TestAnExpiryThatFailsOnceIsRetried(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -719,8 +702,6 @@ func TestAFailedExpiryNamesThePair(t *testing.T) {
 	}
 }
 
-// A delivery that moved on is logged at warning level, naming the event and
-// the device.
 func TestADeliveryThatMovedOnIsLogged(t *testing.T) {
 	t.Parallel()
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
@@ -742,8 +723,6 @@ func TestADeliveryThatMovedOnIsLogged(t *testing.T) {
 	}
 }
 
-// A confirmation writes the row and is logged at info level as a delivery
-// confirmation, naming the event and the device and whether it wrote one.
 func TestAConfirmationWritesTheRowAndIsLoggedNamingTheEventAndTheDevice(t *testing.T) {
 	t.Parallel()
 	logs := &logCapture{}
@@ -874,7 +853,6 @@ func TestTheClaimCarriesADeadlineOfItsOwn(t *testing.T) {
 	}
 }
 
-// A push in flight when the worker is cancelled still records its outcome.
 func TestAPushInFlightWhenTheWorkerIsCancelledStillRecordsItsOutcome(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -908,7 +886,6 @@ func TestAPushInFlightWhenTheWorkerIsCancelledStillRecordsItsOutcome(t *testing.
 	})
 }
 
-// The rows a crash left open are read from the store.
 func TestTheOpenRowsAreReadFromTheStore(t *testing.T) {
 	t.Parallel()
 	st := newFakeStore()
@@ -1023,7 +1000,6 @@ func TestARowTheProviderDidNotAcceptKeepsItsLastStatus(t *testing.T) {
 	}
 }
 
-// An attempt the provider logged without answering it is not an acceptance.
 func TestAnAttemptTheProviderHeldIsNotAnAcceptance(t *testing.T) {
 	t.Parallel()
 	st := newFakeStore()
@@ -1180,7 +1156,6 @@ func TestRecoveryRetriesWhileTheLedgerIsUnreachable(t *testing.T) {
 	})
 }
 
-// fakeMetrics records what the delivery told the metrics.
 type fakeMetrics struct {
 	mu        sync.Mutex
 	pushes    []observability.PushOutcome
@@ -1254,8 +1229,6 @@ func (f *fakeMetrics) waits() []time.Duration {
 	return slices.Clone(f.wait)
 }
 
-// The push's outcome reaches the metrics: the one the provider's answer
-// names.
 func TestThePushTellsTheMetricsItsOutcome(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -1320,8 +1293,6 @@ func TestThePushTellsTheMetricsItsDuration(t *testing.T) {
 	})
 }
 
-// The pair's latency reaches the metrics: the time from the acceptance to
-// the provider's answer.
 func TestTheLatencyReachesTheMetrics(t *testing.T) {
 	t.Parallel()
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
@@ -1364,7 +1335,6 @@ func TestTheLatencyIsCountedBeforeTheRowIsWritten(t *testing.T) {
 	}
 }
 
-// A pair the provider did not take gets no latency: it never landed.
 func TestOnlyALandedPairTellsItsLatency(t *testing.T) {
 	t.Parallel()
 	st := newFakeStore(claimed("evt_1", "tok_a", 1))
@@ -1415,7 +1385,6 @@ func TestOnlyAFirstAttemptTellsTheWait(t *testing.T) {
 	}
 }
 
-// The retry reaches the metrics with the reason it was tried again.
 func TestTheRetryTellsTheMetricsItsReason(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -1479,7 +1448,6 @@ func TestOnlyAScheduledRetryIsCounted(t *testing.T) {
 	}
 }
 
-// The pushes in flight are counted while they are open.
 func TestThePushesInFlightAreCounted(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -1507,7 +1475,6 @@ func TestThePushesInFlightAreCounted(t *testing.T) {
 	})
 }
 
-// expire runs the service until it expires the device.
 func expire(t *testing.T, service *delivery.Service, st *fakeStore) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -1521,13 +1488,11 @@ func expire(t *testing.T, service *delivery.Service, st *fakeStore) {
 	}
 }
 
-// dispatch runs the service until it records one outcome.
 func dispatch(t *testing.T, service *delivery.Service, st *fakeStore) record {
 	t.Helper()
 	return dispatches(t, service, st, 1)[0]
 }
 
-// dispatches runs the service until it records n outcomes.
 func dispatches(t *testing.T, service *delivery.Service, st *fakeStore, n int) []record {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -1546,7 +1511,6 @@ func dispatches(t *testing.T, service *delivery.Service, st *fakeStore, n int) [
 	return out
 }
 
-// nextRecord waits for the outcome the store was asked to write.
 func nextRecord(t *testing.T, st *fakeStore) record {
 	t.Helper()
 	select {
@@ -1677,7 +1641,6 @@ func (f *fakeStore) ExpireDevice(ctx context.Context, eventID, token string) err
 	return nil
 }
 
-// ListSending returns the rows a crash left open.
 func (f *fakeStore) ListSending(ctx context.Context) ([]store.SendingDelivery, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -1687,7 +1650,6 @@ func (f *fakeStore) ListSending(ctx context.Context) ([]store.SendingDelivery, e
 	return f.open, nil
 }
 
-// Confirm records what the delivery service was asked to confirm.
 func (f *fakeStore) Confirm(ctx context.Context, eventID, token string, deliveredAt time.Time) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -1784,21 +1746,18 @@ func (f *fakeStore) claimCount() int {
 	return f.claims
 }
 
-// claimDeadline is the deadline the last claim carried.
 func (f *fakeStore) claimDeadline() time.Time {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.claimDeadlineAt
 }
 
-// expireDeadline is the deadline the last expiry carried.
 func (f *fakeStore) expireDeadline() time.Time {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.expireDeadlineAt
 }
 
-// writeTimes are the moments the store was asked to write an outcome.
 func (f *fakeStore) writeTimes() []time.Time {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1811,7 +1770,6 @@ func (f *fakeStore) claimedLimit() int {
 	return f.limit
 }
 
-// answer is one scripted gateway answer.
 type answer struct {
 	status int
 	retry  time.Duration
@@ -1819,7 +1777,6 @@ type answer struct {
 	delay  time.Duration
 }
 
-// fakeGateway is the push gateway the delivery package sees.
 type fakeGateway struct {
 	mu        sync.Mutex
 	answers   []answer
@@ -1858,7 +1815,6 @@ func (f *fakeGateway) Push(ctx context.Context, p gateway.Push) (gateway.Result,
 	return gateway.Result{Status: a.status, RetryAfter: a.retry}, a.err
 }
 
-// wait holds the push open until the gate is released.
 func (f *fakeGateway) wait(ctx context.Context) error {
 	if f.release == nil {
 		return nil
@@ -1871,7 +1827,6 @@ func (f *fakeGateway) wait(ctx context.Context) error {
 	}
 }
 
-// signalStarted says the push is under way.
 func (f *fakeGateway) signalStarted() {
 	if f.started == nil {
 		return
@@ -1900,14 +1855,12 @@ func (f *fakeGateway) Attempts(ctx context.Context) ([]gateway.Attempt, error) {
 	return f.attempts, nil
 }
 
-// askedAt is when the ledger was asked.
 func (f *fakeGateway) askedAt() time.Time {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.asked
 }
 
-// askCount is how many times the ledger was asked.
 func (f *fakeGateway) askCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()

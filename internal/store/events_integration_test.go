@@ -37,7 +37,6 @@ func TestTheTargetSetIsTheRecipientsActiveDevices(t *testing.T) {
 	}
 }
 
-// A device that is out of service is not in the target set.
 func TestARemovedDeviceIsNotInTheTargetSet(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -60,8 +59,6 @@ func TestARemovedDeviceIsNotInTheTargetSet(t *testing.T) {
 	}
 }
 
-// The set is decided when the event is accepted, so a device that arrives
-// afterwards is not in it.
 func TestADeviceRegisteredAfterTheAcceptIsNotInTheTargetSet(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -82,7 +79,6 @@ func TestADeviceRegisteredAfterTheAcceptIsNotInTheTargetSet(t *testing.T) {
 	}
 }
 
-// The set is written as rows: one per device, all of them for one event.
 func TestTheTargetSetIsOneDeliveryRowPerDevice(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -117,8 +113,6 @@ func TestTheTargetSetIsOneDeliveryRowPerDevice(t *testing.T) {
 	}
 }
 
-// A recipient with no device in service has no target: the store says so,
-// and it writes no delivery row.
 func TestARecipientWithNoDeviceHasNoTarget(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -195,8 +189,6 @@ func TestTheStoredEventHoldsTheFieldsAsTheyWereSent(t *testing.T) {
 	}
 }
 
-// The places are one and two: the order is the order we accepted the events
-// in, and the first event of a recipient holds place 1.
 func TestTheFirstEventHasPositionOneAndTheSecondHasPositionTwo(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -263,7 +255,6 @@ func TestTwoConcurrentEventsTakeTwoDifferentPlaces(t *testing.T) {
 	}
 }
 
-// The order is per recipient: one recipient's places do not move another's.
 func TestTwoRecipientsHaveIndependentPositions(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -290,8 +281,6 @@ func TestTwoRecipientsHaveIndependentPositions(t *testing.T) {
 	}
 }
 
-// A rolled-back ingestion takes its place with it: the place was taken inside
-// the transaction, so the next event holds place 1.
 func TestARolledBackIngestionLeavesNoHoleInThePositions(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -316,8 +305,6 @@ func TestARolledBackIngestionLeavesNoHoleInThePositions(t *testing.T) {
 	}
 }
 
-// The place belongs to the event, so every row of one event carries it, and
-// the next event's rows carry the next place.
 func TestTheDeliveryRowsCarryTheEventsPosition(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -349,7 +336,6 @@ func TestTheDeliveryRowsCarryTheEventsPosition(t *testing.T) {
 	}
 }
 
-// positionOf reads the place an event holds in its recipient's order.
 func positionOf(t *testing.T, db *sql.DB, eventID string) int64 {
 	t.Helper()
 	rows := deliveryRows(t, db, eventID)
@@ -359,9 +345,6 @@ func positionOf(t *testing.T, db *sql.DB, eventID string) int64 {
 	return rows[0].position
 }
 
-// An event whose transaction cannot begin is refused, and no event and no
-// delivery row is written: the context is cancelled, so the transaction never
-// starts.
 func TestAnEventWhoseTransactionCannotBeginIsRefused(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
@@ -386,8 +369,7 @@ func TestAnEventWhoseTransactionCannotBeginIsRefused(t *testing.T) {
 	}
 }
 
-// event is an event the ingestion accepts. The priority is one the table's check
-// constraint accepts.
+// event is an event the table's constraints accept.
 func event(eventID, recipient string) store.Event {
 	return store.Event{
 		EventID:         eventID,

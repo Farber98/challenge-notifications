@@ -53,7 +53,6 @@ type Metrics interface {
 	Handler() http.Handler
 }
 
-// Server is the HTTP surface.
 type Server struct {
 	devices       Devices
 	events        Events
@@ -64,7 +63,6 @@ type Server struct {
 	log           *slog.Logger
 }
 
-// New builds the server.
 func New(devices Devices, events Events, confirmations Confirmations, traces Traces, metrics Metrics, log *slog.Logger) *Server {
 	return &Server{
 		devices:       devices,
@@ -77,7 +75,6 @@ func New(devices Devices, events Events, confirmations Confirmations, traces Tra
 	}
 }
 
-// Handler returns the router with the routes and the middleware attached.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /notify", s.acceptEvent)

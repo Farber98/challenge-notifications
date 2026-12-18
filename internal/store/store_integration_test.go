@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// Connect is the service's startup path: it returns a pool that works.
 func TestConnectReturnsAWorkingPool(t *testing.T) {
 	t.Parallel()
 	db, err := store.Connect(t.Context(), testdb.URL(t, "postgres"), 32)
@@ -26,9 +25,7 @@ func TestConnectReturnsAWorkingPool(t *testing.T) {
 	}
 }
 
-// The pool's ceiling is the size it was given: sql.DB opens as many
-// connections as it is asked for, and an unbounded pool is a requirement we
-// do not meet.
+// The ceiling is the size it was given: sql.DB treats zero as no limit.
 func TestConnectBoundsThePool(t *testing.T) {
 	t.Parallel()
 	db, err := store.Connect(t.Context(), testdb.URL(t, "postgres"), 7)

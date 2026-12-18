@@ -18,7 +18,6 @@ import (
 	"github.com/Farber98/challenge-notifications/internal/testdb"
 )
 
-// A callback for a delivered pair records the moment the phone rang.
 func TestACallbackForADeliveredPairRecordsDeliveredAt(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
@@ -43,8 +42,6 @@ func TestACallbackForADeliveredPairRecordsDeliveredAt(t *testing.T) {
 	}
 }
 
-// The lines of a delivered pair name its event and its token: the access
-// line names the event, and the confirmation names the pair.
 func TestTheLinesOfADeliveredPairNameItsEventAndItsToken(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
@@ -74,7 +71,6 @@ func TestTheLinesOfADeliveredPairNameItsEventAndItsToken(t *testing.T) {
 	}
 }
 
-// A repeat callback answers 202 and keeps the first delivered_at.
 func TestARepeatCallbackAnswers202AndKeepsTheFirstDeliveredAt(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
@@ -101,7 +97,6 @@ func TestARepeatCallbackAnswers202AndKeepsTheFirstDeliveredAt(t *testing.T) {
 	}
 }
 
-// A callback for an unknown pair answers 202 and writes nothing.
 func TestACallbackForAnUnknownPairAnswers202AndWritesNothing(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
@@ -121,7 +116,6 @@ func TestACallbackForAnUnknownPairAnswers202AndWritesNothing(t *testing.T) {
 	}
 }
 
-// A callback whose status is not delivered answers 202 and records nothing.
 func TestACallbackThatIsNotDeliveredAnswers202AndRecordsNothing(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
@@ -141,8 +135,6 @@ func TestACallbackThatIsNotDeliveredAnswers202AndRecordsNothing(t *testing.T) {
 	}
 }
 
-// A callback for a pair that was never pushed answers 202 and writes
-// nothing: the row is pending, and the phone never rang.
 func TestACallbackForAPairThatWasNeverPushedAnswers202AndWritesNothing(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
@@ -190,8 +182,6 @@ func TestABodyThatIsNotAConfirmationAnswers400AndWritesNothing(t *testing.T) {
 	}
 }
 
-// deliver marks a delivery delivered, so the confirmation lands on a pair the
-// provider accepted.
 func deliver(t *testing.T, db *sql.DB, eventID, token string) {
 	t.Helper()
 	if _, err := db.ExecContext(t.Context(),
@@ -201,8 +191,6 @@ func deliver(t *testing.T, db *sql.DB, eventID, token string) {
 	}
 }
 
-// deliveredAt reads the moment the confirmation recorded, or nil when there
-// is none.
 func deliveredAt(t *testing.T, db *sql.DB, eventID, token string) *time.Time {
 	t.Helper()
 	var at sql.NullTime
@@ -217,7 +205,6 @@ func deliveredAt(t *testing.T, db *sql.DB, eventID, token string) *time.Time {
 	return &at.Time
 }
 
-// confirmedRows counts the rows a confirmation wrote.
 func confirmedRows(t *testing.T, db *sql.DB) int {
 	t.Helper()
 	var rows int
@@ -228,7 +215,6 @@ func confirmedRows(t *testing.T, db *sql.DB) int {
 	return rows
 }
 
-// postConfirmation sends one confirmation and returns what the client got.
 func postConfirmation(server *httpapi.Server, body string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest("POST", "/devices/confirm", strings.NewReader(body))
@@ -237,7 +223,6 @@ func postConfirmation(server *httpapi.Server, body string) *httptest.ResponseRec
 	return recorder
 }
 
-// confirmationBody is a confirmation the provider sends.
 func confirmationBody(eventID, token string, at float64, status string) string {
 	return `{"event_id":"` + eventID + `","device_token":"` + token + `",` +
 		`"delivered_at":` + strconv.FormatFloat(at, 'f', -1, 64) +

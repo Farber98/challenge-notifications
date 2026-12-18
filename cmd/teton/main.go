@@ -137,13 +137,8 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	// The callback URL is named here because the provider has to reach it:
-	// a base that points somewhere else loses every confirmation, and
-	// nothing else says so. The pool sizes are named here because an
-	// operator who has to lower them sees the demand at startup rather
-	// than a connection error under load. The worker count and the batch
-	// are named because they set the ceiling on the pushes in flight, and
-	// the gauge that counts them has no denominator without them.
+	// The callback URL is logged because a wrong base loses every
+	// confirmation, and nothing else says so.
 	logger.Info("listening", "addr", cfg.ListenAddr, "callback", callbackURL,
 		"ingest_pool", cfg.IngestPoolSize, "delivery_pool", cfg.DeliveryPoolSize,
 		"workers", cfg.DeliveryWorkers, "batch", cfg.DeliveryBatch)

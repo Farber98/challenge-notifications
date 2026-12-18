@@ -30,7 +30,6 @@ type Service struct {
 	log   *slog.Logger
 }
 
-// New builds the service.
 func New(devices Store, log *slog.Logger) *Service {
 	return &Service{store: devices, log: log}
 }

@@ -163,16 +163,10 @@ func (s *Service) Recover(ctx context.Context, open []store.SendingDelivery, set
 	}
 }
 
-// Confirm records the gateway's delivery confirmation for one pair. It
-// reports whether it wrote a row.
-//
-// A confirmation that is not a delivery writes nothing: a timestamp named
-// delivered_at on a delivery that did not happen is a lie.
-//
-// The write outlives the request that carried it: the provider sends the
-// callback once and nothing retries it, so a write that dies with the request
-// loses the evidence for good. It outlives a failure too: the write is tried
-// again inside its budget, because a lost confirmation is a pair pushed twice.
+// Confirm records the gateway's delivery confirmation for one pair.
+// A non-delivery writes nothing, because delivered_at on a delivery that did
+// not happen is a lie. The write outlives the request and is retried: the
+// provider sends the callback once, and a lost confirmation is pushed twice.
 func (s *Service) Confirm(ctx context.Context, c Confirmation) (bool, error) {
 	if c.Status != StatusDelivered {
 		return false, nil
@@ -314,8 +308,7 @@ func (s *Service) classify(w store.ClaimedDelivery, res gateway.Result, err erro
 			"event_id", w.EventID, "token", w.Token, "status", res.Status)
 		return store.DeliveryFailed, time.Now(), observability.PushRejected
 	default:
-		// A 5xx, or a status no requirement names, is a retry, and the
-		// budget bounds it.
+		// A 5xx or an unexpected status is a retry, and the budget bounds it.
 		state, at := s.retry(w, observability.RetryServerError, res.Status, time.Now().Add(backoff(w.Attempts)))
 		return state, at, observability.PushServerError
 	}
@@ -336,13 +329,8 @@ func (s *Service) retry(w store.ClaimedDelivery, reason observability.RetryReaso
 	return store.DeliveryPending, at
 }
 
-// record writes the outcome of one delivery, and retries until it is written
-// or the context ends. A row left in sending blocks every later event for its
-// recipient, so a failed write is not something to walk away from. Each
-// attempt has a deadline of its own, so a write that hangs gives its
-// connection back and the next attempt tries again. The interval between
-// attempts is the same backoff a retry gets, so a store that is down is asked
-// less often the longer it is down.
+// record retries the outcome write until it lands or the context ends: a row
+// left in sending blocks every later event for its recipient.
 func (s *Service) record(ctx context.Context, eventID, token string, state store.DeliveryState, at time.Time, status *int) {
 	for attempt := 1; ; attempt++ {
 		write, cancel := context.WithTimeout(ctx, writeTimeout)

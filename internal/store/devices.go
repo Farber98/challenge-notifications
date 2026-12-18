@@ -7,7 +7,6 @@ import (
 	"time"
 )
 
-// Device is one row of the devices table.
 type Device struct {
 	Token     string
 	UserID    string
@@ -31,14 +30,9 @@ var ErrConflict = errors.New("device token is registered to another user")
 // RegisterDevice binds a token to a user. It returns ErrConflict when the
 // token belongs to somebody else.
 func (s *Store) RegisterDevice(ctx context.Context, userID, token, platform string) (Device, error) {
-	// The upsert updates only when the existing row has the same user_id, so
-	// another owner means the WHERE fails and the statement returns zero rows.
-	// Zero rows is the conflict.
-	//
-	// created_at is missing from SET on purpose: a re-register keeps the first
-	// registration time.
-	//
-	// RETURNING gives us the stored row, so the response needs no second read.
+	// Conditional upsert: another owner means the WHERE fails and zero rows
+	// come back, which is the conflict. created_at stays unset on purpose,
+	// and RETURNING gives the response its row without a second read.
 	const query = `
 	INSERT INTO devices (token, user_id, platform, state, created_at, updated_at)
 	VALUES ($1, $2, $3, 'active', now(), now())

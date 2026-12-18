@@ -32,7 +32,6 @@ type Config struct {
 	DeliveryPoolSize int
 }
 
-// Load reads the environment.
 func Load() (Config, error) {
 	listenAddr := cmp.Or(os.Getenv("LISTEN_ADDR"), ":"+defaultPort)
 	cfg := Config{
@@ -44,9 +43,6 @@ func Load() (Config, error) {
 		CallbackURL: cmp.Or(os.Getenv("CALLBACK_URL"), defaultCallbackBase(listenAddr)),
 	}
 
-	// The worker count is how many pushes run at once, and the batch is how
-	// many rows one claim takes. The worker count is the in-flight ceiling,
-	// and the batch is the claim's size.
 	workers, err := positiveInt("DELIVERY_WORKERS", cmp.Or(os.Getenv("DELIVERY_WORKERS"), "128"))
 	if err != nil {
 		return Config{}, err
@@ -61,9 +57,7 @@ func Load() (Config, error) {
 	}
 	cfg.DeliveryBatch = batch
 
-	// The two paths have their own pool, so each has its own ceiling. The
-	// ingest path answers inside a deadline, so its pool is sized for the
-	// burst's arrival rate; the delivery path's pool is sized above the
+	// The ingest pool is sized for the burst and the delivery pool above the
 	// claim's peak, so a claim storm cannot starve the outcome write.
 	ingestPool, err := positiveInt("INGEST_POOL_SIZE", cmp.Or(os.Getenv("INGEST_POOL_SIZE"), "32"))
 	if err != nil {
@@ -81,10 +75,8 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
-	// The callback URL is the base the provider calls back on, and the path
-	// of the endpoint is a constant, so a base with a path of its own would
-	// send the confirmation somewhere the service does not serve. A query or
-	// a fragment would be swallowed by the path joined to it.
+	// The endpoint path is joined to the base, so a path, query or fragment
+	// here would send confirmations somewhere the service does not serve.
 	cfg.CallbackURL = strings.TrimRight(cfg.CallbackURL, "/")
 	u, err := absoluteHTTP("CALLBACK_URL", cfg.CallbackURL)
 	if err != nil {
@@ -101,8 +93,7 @@ func Load() (Config, error) {
 	return cfg, nil
 }
 
-// defaultCallbackBase is where the provider reaches us when nobody says
-// otherwise: localhost, on the port the service listens on.
+// defaultCallbackBase is localhost on the port the service listens on.
 //
 // shortcut: the host is always localhost, so a service bound to one
 // interface needs CALLBACK_URL set. Upgrade when the callback URL is

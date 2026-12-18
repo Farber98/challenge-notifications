@@ -24,7 +24,6 @@ import (
 	"github.com/Farber98/challenge-notifications/internal/testdb"
 )
 
-// firstTitle is the title the first post of an event carries.
 const firstTitle = "Fall detected, Room 14"
 
 // commitHold is how long a trigger keeps the transaction open. The commit
@@ -32,8 +31,6 @@ const firstTitle = "Fall detected, Room 14"
 // did not wait for the commit.
 const commitHold = 400 * time.Millisecond
 
-// The same event twice is one event and one target set, and both posts are
-// answered 202: a repeat is the event we already have.
 func TestTheSameEventTwiceIsOneEventAndOneTargetSet(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
@@ -59,8 +56,7 @@ func TestTheSameEventTwiceIsOneEventAndOneTargetSet(t *testing.T) {
 	}
 }
 
-// Two concurrent posts of one event leave one event and one target set: the
-// database decides who stores it.
+// The database decides which concurrent post stores the event.
 func TestTwoConcurrentPostsOfOneEventAreOneEventAndOneTargetSet(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
@@ -94,8 +90,6 @@ func TestTwoConcurrentPostsOfOneEventAreOneEventAndOneTargetSet(t *testing.T) {
 	}
 }
 
-// A repeat naming another recipient and another title is still the same
-// event: the stored one and its target set are unchanged.
 func TestARepeatWithAnotherRecipientChangesNothing(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
@@ -141,8 +135,6 @@ func TestARepeatWithAnotherRecipientChangesNothing(t *testing.T) {
 	}
 }
 
-// An event for a recipient with no device is accepted and stored: it creates
-// no delivery row, and no device is invented for it.
 func TestAnEventWithNoTargetIsAcceptedAndStored(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
@@ -163,8 +155,6 @@ func TestAnEventWithNoTargetIsAcceptedAndStored(t *testing.T) {
 	}
 }
 
-// An event with no target still takes a place: the next event for that
-// recipient holds the next place.
 func TestAnEventWithNoTargetStillTakesAPlace(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
@@ -181,9 +171,7 @@ func TestAnEventWithNoTargetStillTakesAPlace(t *testing.T) {
 	}
 }
 
-// The answer waits for the commit: the event, its place and its delivery rows
-// are in the database when the 202 is written, because the answer came after
-// the commit.
+// When the 202 is written, the event, place and delivery rows are committed.
 func TestTheAnswerWaitsForTheCommit(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
@@ -192,7 +180,6 @@ func TestTheAnswerWaitsForTheCommit(t *testing.T) {
 
 	mustRegister(t, repository, "user_1", "tok_a")
 
-	// The trigger holds the commit, so the answer cannot be written before it.
 	testdb.Exec(t, db, fmt.Sprintf(`CREATE FUNCTION hold_the_commit() RETURNS trigger AS $$
 		BEGIN
 			PERFORM pg_sleep(%f);
@@ -208,7 +195,6 @@ func TestTheAnswerWaitsForTheCommit(t *testing.T) {
 	if answer.Code != http.StatusAccepted {
 		t.Fatalf("status = %d, want %d", answer.Code, http.StatusAccepted)
 	}
-	// The answer is written after the commit, not after the handler is done.
 	if waited := answer.wroteAt.Sub(start); waited < commitHold {
 		t.Errorf("the answer was written %v after the request, want at least %v: it has to wait for the commit",
 			waited, commitHold)
@@ -224,8 +210,6 @@ func TestTheAnswerWaitsForTheCommit(t *testing.T) {
 	}
 }
 
-// A failed commit answers 500, and nothing is stored: the transaction rolled
-// back, so the event, its place and its delivery rows are gone.
 func TestAFailedCommitAnswers500AndLeavesNoRows(t *testing.T) {
 	t.Parallel()
 	db := testdb.New(t)
@@ -254,10 +238,8 @@ func TestAFailedCommitAnswers500AndLeavesNoRows(t *testing.T) {
 	}
 }
 
-// fakeGateway stands in for the provider. These tests never start the
-// workers, so it is never asked to push, and its ledger holds what the test
-// gave it. A release channel holds the push open, so a test can see the row
-// while it is in flight.
+// fakeGateway stands in for the provider. release holds a push open so a
+// test can inspect the row while it is in flight.
 type fakeGateway struct {
 	attempts []gateway.Attempt
 	release  chan struct{}
@@ -274,20 +256,16 @@ func (f *fakeGateway) Attempts(ctx context.Context) ([]gateway.Attempt, error) {
 	return f.attempts, nil
 }
 
-// newServerOver wires the surface to a real store.
 func newServerOver(repository *store.Store) *httpapi.Server {
 	return newServerOverWithLogger(repository, quietLogger())
 }
 
-// newServerOverWithLogger builds the surface over a real repository, with a
-// logger of the caller's, so a test can read the lines.
 func newServerOverWithLogger(repository *store.Store, logger *slog.Logger) *httpapi.Server {
 	metrics := observability.New(nil, nil, logger)
 	return httpapi.New(deviceregistry.New(repository, logger), ingestion.New(repository, metrics, logger),
 		delivery.New(repository, &fakeGateway{}, metrics, 1, 16, logger), repository, metrics, logger)
 }
 
-// mustRegister puts a device in service for a user.
 func mustRegister(t *testing.T, repository *store.Store, userID, token string) {
 	t.Helper()
 	if _, err := repository.RegisterDevice(t.Context(), userID, token, "ios"); err != nil {
@@ -295,7 +273,6 @@ func mustRegister(t *testing.T, repository *store.Store, userID, token string) {
 	}
 }
 
-// response is what the client got: the status, and the moment it was written.
 type response struct {
 	*httptest.ResponseRecorder
 	wroteAt time.Time
@@ -321,14 +298,12 @@ func postEvent(server *httpapi.Server, body string) *response {
 	return recorder
 }
 
-// eventBody is an event the ingestion accepts.
 func eventBody(eventID, recipient, title string) string {
 	return `{"event_id":"` + eventID + `","recipient_user_id":"` + recipient + `",` +
 		`"title":"` + title + `","body":"Mrs. Hansen, please check immediately",` +
 		`"priority":"normal","occurred_at":"2026-05-23T18:53:49Z"}`
 }
 
-// placeOf reads the last place taken in a recipient's order.
 func placeOf(t *testing.T, db *sql.DB, recipient string) int64 {
 	t.Helper()
 	var place int64
@@ -339,8 +314,6 @@ func placeOf(t *testing.T, db *sql.DB, recipient string) int64 {
 	return place
 }
 
-// countRows counts what one query returns. The argument is the one the query
-// binds, so the name says what it is.
 func countRows(t *testing.T, db *sql.DB, query, arg string) int {
 	t.Helper()
 	var rows int

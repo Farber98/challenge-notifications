@@ -14,8 +14,6 @@ import (
 	"github.com/Farber98/challenge-notifications/internal/testdb"
 )
 
-// A row the provider accepted while the service was down is delivered, and
-// the claim does not take it again.
 func TestARowTheProviderAcceptedIsDeliveredAndNotSentAgain(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -48,8 +46,6 @@ func TestARowTheProviderAcceptedIsDeliveredAndNotSentAgain(t *testing.T) {
 	}
 }
 
-// A row the provider did not accept goes back to pending, and the claim
-// takes it again.
 func TestARowTheProviderDidNotAcceptReturnsToPending(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -150,7 +146,6 @@ func TestAPendingRowNeedsNoRecovery(t *testing.T) {
 	}
 }
 
-// A resolved row stops blocking its recipient's next event.
 func TestAResolvedRowStopsBlockingTheNextEvent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -194,8 +189,7 @@ func TestAResolvedRowStopsBlockingTheNextEvent(t *testing.T) {
 	}
 }
 
-// crashed leaves a delivery row the way a kill leaves it: claimed, and never
-// finished.
+// crashed claims a row and leaves it unfinished, as a kill does.
 func crashed(t *testing.T, repository *store.Store, eventID, userID, token string) {
 	t.Helper()
 	register(t, repository, userID, token)
@@ -205,7 +199,6 @@ func crashed(t *testing.T, repository *store.Store, eventID, userID, token strin
 	}
 }
 
-// register puts a device in service for a user.
 func register(t *testing.T, repository *store.Store, userID, token string) {
 	t.Helper()
 	if _, err := repository.RegisterDevice(t.Context(), userID, token, "ios"); err != nil {
@@ -213,7 +206,6 @@ func register(t *testing.T, repository *store.Store, userID, token string) {
 	}
 }
 
-// accept stores an event, so the deliveries exist.
 func accept(t *testing.T, repository *store.Store, eventID, userID string) {
 	t.Helper()
 	if _, err := repository.AcceptEvent(t.Context(), store.Event{
@@ -228,7 +220,6 @@ func accept(t *testing.T, repository *store.Store, eventID, userID string) {
 	}
 }
 
-// state reads the state of a delivery row.
 func state(t *testing.T, db *sql.DB, eventID, token string) string {
 	t.Helper()
 	var got string

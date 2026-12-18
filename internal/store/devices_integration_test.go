@@ -220,8 +220,6 @@ func TestRemoveDeviceWithdrawsTheDevice(t *testing.T) {
 	}
 }
 
-// The removal records its time: it is the last write to the row, and the
-// clock carries it.
 func TestRemoveDeviceSetsTheRemovalTime(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -246,8 +244,6 @@ func TestRemoveDeviceSetsTheRemovalTime(t *testing.T) {
 	}
 }
 
-// A device that is already removed is not written again: the row keeps the
-// time of the first removal.
 func TestRemoveDeviceTwiceWritesNothing(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -293,8 +289,6 @@ func TestRemoveDeviceOnAnUnknownToken(t *testing.T) {
 	}
 }
 
-// Removing a device cancels its pending deliveries, and no push goes to that
-// token after the removal.
 func TestARemovalCancelsThePendingDeliveries(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -324,8 +318,7 @@ func TestARemovalCancelsThePendingDeliveries(t *testing.T) {
 	}
 }
 
-// Removing a device with an attempt in flight leaves it: the attempt is
-// already at the gateway, so it lands and is recorded as delivered.
+// The attempt is already at the gateway, so the removal leaves it to land.
 func TestARemovalLeavesAnAttemptInFlight(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -352,7 +345,6 @@ func TestARemovalLeavesAnAttemptInFlight(t *testing.T) {
 		t.Errorf("state = %q, want %q", state, "sending")
 	}
 
-	// The worker's outcome still lands.
 	wrote, err := repository.Record(ctx, "evt_1", "tok_a",
 		store.DeliveryDelivered, time.Now(), store.Status(202))
 	if err != nil {
@@ -387,8 +379,6 @@ func TestARemovalKeepsTheDeliveredRows(t *testing.T) {
 	}
 }
 
-// The removal is whole: a failure in the cancellation leaves the device in
-// service and its deliveries pending.
 func TestARemovalThatFailsIsWhole(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -421,7 +411,6 @@ func TestARemovalThatFailsIsWhole(t *testing.T) {
 	}
 }
 
-// mustRegister puts a device in service for a user.
 func mustRegister(t *testing.T, devices *store.Store, userID, token string) {
 	t.Helper()
 	if _, err := devices.RegisterDevice(t.Context(), userID, token, "ios"); err != nil {
@@ -429,9 +418,7 @@ func mustRegister(t *testing.T, devices *store.Store, userID, token string) {
 	}
 }
 
-// activeDevices returns the tokens the fan-out set holds for a user. The
-// query is written out here rather than called, so the store carries no
-// method with no caller.
+// The query stays here so the store carries no uncalled method.
 func activeDevices(t *testing.T, db *sql.DB, userID string) []string {
 	t.Helper()
 	rows, err := db.QueryContext(t.Context(),
@@ -455,7 +442,6 @@ func activeDevices(t *testing.T, db *sql.DB, userID string) []string {
 	return tokens
 }
 
-// countDevices counts every row in the devices table.
 func countDevices(t *testing.T, db *sql.DB) int {
 	t.Helper()
 	var n int
@@ -465,7 +451,6 @@ func countDevices(t *testing.T, db *sql.DB) int {
 	return n
 }
 
-// pinUpdatedAt sets the device's timestamp, so a later write is visible.
 func pinUpdatedAt(t *testing.T, db *sql.DB, token string, when time.Time) {
 	t.Helper()
 	if _, err := db.ExecContext(t.Context(),
